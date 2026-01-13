@@ -109,8 +109,8 @@ def retrieve_timesteps(
     return timesteps, num_inference_steps
 
 
-class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
-    
+ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
+
     model_cpu_offload_seq = "text_encoder->text_encoder_2->transformer->vae"
     _optional_components = []
     _callback_tensor_inputs = ["latents", "prompt_embeds"]
@@ -455,7 +455,7 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
         callback_on_step_end_tensor_inputs: list[str] = ["latents"],
         max_sequence_length: int = 512,
     ):
-        
+
 
         height = height or self.default_sample_size * self.vae_scale_factor
         width = width or self.default_sample_size * self.vae_scale_factor
@@ -972,7 +972,7 @@ class UltraFluxPipeline(nn.Module):
                             max_sequence_length = int(max_len),
                             generator = generator,
                         )
-           
+        
         images: list[Image.Image] = list(out.images)
 
         if save_dir:

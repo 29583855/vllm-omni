@@ -272,6 +272,7 @@ def enable_cache_for_flux(pipeline: Any, cache_config: Any) -> Callable[[int], N
     """
     raise NotImplementedError("cache-dit is not implemented for Flux pipeline.")
 
+
 def enable_cache_for_ultraflux(pipeline: Any, cache_config: Any) -> Callable[[int], None]:
     db_cache_config = _build_db_cache_config(cache_config)
 
@@ -319,6 +320,7 @@ def enable_cache_for_ultraflux(pipeline: Any, cache_config: Any) -> Callable[[in
             )
 
     return refresh_cache_context
+
 
 def enable_cache_for_sd3(pipeline: Any, cache_config: Any) -> Callable[[int], None]:
     """Enable cache-dit for StableDiffusion3Pipeline.
