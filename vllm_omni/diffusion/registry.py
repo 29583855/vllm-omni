@@ -74,6 +74,12 @@ _DIFFUSION_MODELS = {
         "pipeline_sd3",
         "StableDiffusion3Pipeline",
     ),
+    # UltraFlux
+    "FluxPipeline": (
+        "ultraflux-v1_image",
+        "pipeline_ultraflux",
+        "UltraFluxPipeline",
+    ),  # FluxPipeline
 }
 
 
