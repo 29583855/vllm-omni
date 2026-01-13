@@ -1,47 +1,51 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
-
+import inspect
 import os
 import time
-import inspect
-from pathlib import Path
 from typing import Any, Iterable, Tuple, Dict, List,Union, Callable
+from pathlib import Path
 
-import torch
+
+
 from torch import nn
 from PIL import Image
 import numpy as np
 
+
+import torch
+from diffusers import DiffusionPipeline
+
+from diffusers.image_processor import VaeImageProcessor
+from diffusers.loaders import FluxLoraLoaderMixin
+from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
+from diffusers.pipelines.flux.pipeline_output import FluxPipelineOutput
+from diffusers.schedulers import FlowMatchEulerDiscreteScheduler
+from diffusers.utils import (
+    USE_PEFT_BACKEND,
+    is_torch_xla_available,
+    scale_lora_layers,
+    unscale_lora_layers,
+)
+from diffusers.utils import (
+    logging as hf_logging,
+)
+from diffusers.utils.torch_utils import randn_tensor
+from PIL import Image
+from torch import nn
 from transformers import (
     CLIPTextModel,
     CLIPTokenizer,
     T5EncoderModel,
     T5TokenizerFast,
 )
-
-from diffusers import DiffusionPipeline
-from diffusers.schedulers import FlowMatchEulerDiscreteScheduler
-from diffusers.image_processor import VaeImageProcessor
-from diffusers.loaders import FluxLoraLoaderMixin
-from diffusers.pipelines.flux.pipeline_output import FluxPipelineOutput
-from diffusers.utils import (
-    USE_PEFT_BACKEND,
-    is_torch_xla_available,
-    logging as hf_logging,
-    scale_lora_layers,
-    unscale_lora_layers,
-)
-from diffusers.utils.torch_utils import randn_tensor
-
 from vllm.logger import init_logger
 from vllm_omni.diffusion.data import DiffusionOutput, OmniDiffusionConfig
 from vllm_omni.diffusion.request import OmniDiffusionRequest
 
 from .transformer_flux import FluxTransformer2DModel
 from diffusers.models.autoencoders.autoencoder_kl import AutoencoderKL
-
-
 
 if is_torch_xla_available():
     import torch_xla.core.xla_model as xm
@@ -51,8 +55,8 @@ else:
     XLA_AVAILABLE = False
 
 
-hf_logger = hf_logging.get_logger(__name__)   # diffusers / HF
-logger = init_logger(__name__)                # vLLM
+hf_logger = hf_logging.get_logger(__name__)  # diffusers / HF
+logger = init_logger(__name__)  # vLLM
 
 
 def calculate_shift(
@@ -71,10 +75,10 @@ def calculate_shift(
 # Copied from diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion.retrieve_timesteps
 def retrieve_timesteps(
     scheduler,
-    num_inference_steps: Union[int, None] = None,
-    device: Union[Union[str, torch.device], None] = None,
-    timesteps: Union[List[int], None] = None,
-    sigmas: Union[List[float], None] = None,
+        num_inference_steps: int | None = None,
+        device: str | torch.device | None = None,
+        timesteps: list[int] | None = None,
+        sigmas: list[float] | None = None,
     **kwargs,
 ):
     if timesteps is not None and sigmas is not None:
@@ -145,11 +149,11 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
 
     def _get_t5_prompt_embeds(
         self,
-        prompt: Union[str, List[str]] = None,
+        prompt: str | list[str] = None,
         num_images_per_prompt: int = 1,
         max_sequence_length: int = 512,
-        device: Union[torch.device, None] = None,
-        dtype: Union[torch.dtype, None] = None,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
     ):
         device = device or self._execution_device
         dtype = dtype or self.text_encoder.dtype
@@ -191,9 +195,9 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
 
     def _get_clip_prompt_embeds(
         self,
-        prompt: Union[str, List[str]],
+        prompt: str | list[str],
         num_images_per_prompt: int = 1,
-        device: Union[torch.device, None] = None,
+        device: torch.device | None = None,
     ):
         device = device or self._execution_device
 
@@ -232,14 +236,14 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
 
     def encode_prompt(
         self,
-        prompt: Union[str, List[str]],
-        prompt_2: Union[str, List[str]],
-        device: Union[torch.device, None] = None,
+        prompt: str | list[str],
+        prompt_2: str | list[str],
+        device: torch.device | None = None,
         num_images_per_prompt: int = 1,
-        prompt_embeds: Union[torch.FloatTensor, None] = None,
-        pooled_prompt_embeds: Union[torch.FloatTensor, None] = None,
+        prompt_embeds: torch.FloatTensor | None = None,
+        pooled_prompt_embeds: torch.FloatTensor | None = None,
         max_sequence_length: int = 512,
-        lora_scale: Union[float, None] = None,
+        lora_scale: float | None = None,
     ):
 
         device = device or self._execution_device
@@ -431,12 +435,12 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
     @torch.no_grad()
     def __call__(
         self,
-        prompt: Union[str, List[str]] = None,
-        prompt_2: Union[Union[str, List[str]], None] = None,
-        height: Union[int, None] = None,
-        width: Union[int, None] = None,
+        prompt: str | list[str] = None,
+        prompt_2: str | list[str] | None = None,
+        height: int | None = None,
+        width: int | None = None,
         num_inference_steps: int = 28,
-        timesteps: List[int] = None,
+        timesteps: list[int] = None,
         guidance_scale: float = 7.0,
         num_images_per_prompt: Union[int, None] = 1,
         generator: Union[torch.Generator, List[torch.Generator], None] = None,
@@ -446,9 +450,9 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
         output_type: Union[str, None] = "pil",
         return_dict: bool = True,
         partitioned: bool = True,
-        joint_attention_kwargs: Union[Dict[str, Any], None] = None,
-        callback_on_step_end:Union[Callable[[int, int, Dict], None], None] = None,
-        callback_on_step_end_tensor_inputs: List[str] = ["latents"],
+        joint_attention_kwargs: dict[str, Any]| None = None,
+        callback_on_step_end: Callable[[int, int, dict], None] | None = None,
+        callback_on_step_end_tensor_inputs: list[str] = ["latents"],
         max_sequence_length: int = 512,
     ):
         
@@ -482,9 +486,7 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
 
         device = self._execution_device
 
-        lora_scale = (
-            self.joint_attention_kwargs.get("scale", None) if self.joint_attention_kwargs is not None else None
-        )
+        lora_scale = self.joint_attention_kwargs.get("scale", None) if self.joint_attention_kwargs is not None else None
         (
             prompt_embeds,
             pooled_prompt_embeds,
@@ -601,7 +603,9 @@ class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
                 if "partitioned" in sig.parameters:
                     decode_kwargs["partitioned"] = partitioned
                 elif partitioned:
-                    logger.warning("partitioned=True requested but VAE.decode has no 'partitioned' arg; using standard decode.")
+                    logger.warning(
+                       "partitioned=True requested but VAE.decode has no 'partitioned' arg; using standard decode."
+                        )
             except (ValueError, TypeError):
                 # If signature inspection fails, fall back to safest call without partitioned
                 pass
@@ -688,10 +692,10 @@ class UltraFluxPipeline(nn.Module):
         "vae",
         "text_encoder",
         "text_encoder_2",
-        "tokenizer",      # not a module, ignored
-        "tokenizer_2",    # not a module, ignored
+        "tokenizer",  # not a module, ignored
+        "tokenizer_2",  # not a module, ignored
         "image_encoder",
-        "unet",           # if present
+        "unet",  # if present
     )
 
     def __init__(self, od_config: OmniDiffusionConfig):
@@ -720,9 +724,7 @@ class UltraFluxPipeline(nn.Module):
 
 
         tokenizer = CLIPTokenizer.from_pretrained(model_id, subfolder="tokenizer")
-        text_encoder = CLIPTextModel.from_pretrained(
-            model_id, subfolder="text_encoder", torch_dtype=self.torch_dtype
-        )
+        text_encoder = CLIPTextModel.from_pretrained(model_id, subfolder="text_encoder", torch_dtype=self.torch_dtype)
 
         tokenizer_2 = T5TokenizerFast.from_pretrained(model_id, subfolder="tokenizer_2")
         text_encoder_2 = T5EncoderModel.from_pretrained(
@@ -763,8 +765,10 @@ class UltraFluxPipeline(nn.Module):
         self._apply_vae_optimizations()
         self.eval()
 
-    def _iter_submodules(self) -> List[tuple[str, nn.Module]]:
-        mods: List[tuple[str, nn.Module]] = []
+    +
+
+    def _iter_submodules(self) -> list[tuple[str, nn.Module]]:
+        mods: list[tuple[str, nn.Module]] = []
         # Prefer explicit known attributes on pipe
         for attr in self._COMPONENT_ATTRS:
             obj = getattr(self.pipe, attr, None)
@@ -776,7 +780,7 @@ class UltraFluxPipeline(nn.Module):
                 mods.append((name, obj))
         # De-duplicate by id
         seen = set()
-        uniq: List[tuple[str, nn.Module]] = []
+        uniq: list[tuple[str, nn.Module]] = []
         for n, m in mods:
             if id(m) in seen:
                 continue
@@ -795,7 +799,7 @@ class UltraFluxPipeline(nn.Module):
             yield from m.named_parameters(prefix=pfx, recurse=recurse)
 
 
-    def load_weights(self, weights_iter: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights_iter: Iterable[tuple[str, torch.Tensor]]):
         """
         vLLM loader yields (name, tensor) pairs.
 
@@ -809,12 +813,12 @@ class UltraFluxPipeline(nn.Module):
             set of loaded fully-qualified keys for diagnostics.
         """
         # Build module map from pipeline components
-        module_map: Dict[str, nn.Module] = {}
+        module_map: dict[str, nn.Module] = {}
         for attr, mod in self._iter_submodules():
             module_map[attr] = mod
 
         # Accumulate per-module tensors with stripped prefix
-        bucket: Dict[str, Dict[str, torch.Tensor]] = {k: {} for k in module_map.keys()}
+        bucket: dict[str, Dict[str, torch.Tensor]] = {k: {} for k in module_map.keys()}
         loaded: set[str] = set()
 
         # Prefixes sometimes used by loaders
@@ -863,7 +867,9 @@ class UltraFluxPipeline(nn.Module):
             if missing:
                 logger.debug("UltraFlux load_weights: %s missing=%d (first=%s)", comp, len(missing), missing[:5])
             if unexpected:
-                logger.debug("UltraFlux load_weights: %s unexpected=%d (first=%s)", comp, len(unexpected), unexpected[:5])
+                logger.debug(
+                            "UltraFlux load_weights: %s unexpected=%d (first=%s)", comp, len(unexpected),unexpected[:5]
+                    )
 
         return loaded
 
@@ -920,19 +926,17 @@ class UltraFluxPipeline(nn.Module):
         if p is None:
             return DiffusionOutput(error="Prompt is required.")
 
-        h = (getattr(req, "height", None) or height or 1024)
-        w = (getattr(req, "width", None) or width or 1024)
-        steps = (getattr(req, "num_inference_steps", None) or num_inference_steps or 50)
+        h = getattr(req, "height", None) or height or 1024
+        w = getattr(req, "width", None) or width or 1024
+        steps = getattr(req, "num_inference_steps", None) or num_inference_steps or 50
 
         cfg = getattr(req, "guidance_scale", None)
         cfg = cfg if cfg is not None else guidance_scale
 
-        max_len = (getattr(req, "max_sequence_length", None) or max_sequence_length or 512)
+        max_len = getattr(req, "max_sequence_length", None) or max_sequence_length or 512
 
         num_images_per_prompt = int(
-            getattr(req, "num_outputs_per_prompt", None)
-            or getattr(req, "batch_size", None)
-            or 1
+            getattr(req, "num_outputs_per_prompt", None) or getattr(req, "batch_size", None) or 1
         )
 
         if isinstance(p, str):
@@ -960,29 +964,29 @@ class UltraFluxPipeline(nn.Module):
 
         with torch.autocast(device_type=device_type, dtype=autocast_dtype):
                     out = self.pipe(
-                        prompts_expanded,
-                        height=int(h),
-                        width=int(w),
-                        num_inference_steps=int(steps),
-                        guidance_scale=float(cfg),
-                        max_sequence_length=int(max_len),
-                        generator=generator,
-                )
+                            prompts_expanded,
+                            height = int(h),
+                            width = int(w),
+                            num_inference_steps = int(steps),
+                            guidance_scale = float(cfg),
+                            max_sequence_length = int(max_len),
+                            generator = generator,
+                        )
            
         images: list[Image.Image] = list(out.images)
 
         if save_dir:
-                _save_images(images, save_dir, str(save_name), str(save_ext))
+            _save_images(images, save_dir, str(save_name), str(save_ext))
 
         dt_ms = (time.perf_counter() - t0) * 1000.0
         logger.info(
-                "UltraFlux done: batch=%d steps=%d cfg=%.2f size=%dx%d time=%.1fms",
-                len(prompts_expanded),
-                int(steps),
-                float(cfg),
-                int(w),
-                int(h),
-                dt_ms,
+            "UltraFlux done: batch=%d steps=%d cfg=%.2f size=%dx%d time=%.1fms",
+            len(prompts_expanded),
+            int(steps),
+            float(cfg),
+            int(w),
+            int(h),
+            dt_ms,
             )
 
         return DiffusionOutput(output=images)

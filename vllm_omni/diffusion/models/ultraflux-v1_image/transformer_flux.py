@@ -13,9 +13,9 @@
 # limitations under the License.
 
 import inspect
-from typing import Any, Dict, List, Tuple, Union
-import math
 
+import math
+from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
@@ -23,19 +23,19 @@ import torch.nn.functional as F
 
 from diffusers.configuration_utils import ConfigMixin, register_to_config
 from diffusers.loaders import FluxTransformer2DLoadersMixin, FromOriginalModelMixin, PeftAdapterMixin
-from diffusers.utils import USE_PEFT_BACKEND, logging, scale_lora_layers, unscale_lora_layers
-from diffusers.utils.torch_utils import maybe_allow_in_graph
 from diffusers.models.attention import AttentionMixin, AttentionModuleMixin, FeedForward
 from diffusers.models.attention_dispatch import dispatch_attention_fn
 from diffusers.models.cache_utils import CacheMixin
 from diffusers.models.embeddings import (
     CombinedTimestepGuidanceTextProjEmbeddings,
     CombinedTimestepTextProjEmbeddings,
-    apply_rotary_emb)
+    apply_rotary_emb,
+)
 from diffusers.models.modeling_outputs import Transformer2DModelOutput
 from diffusers.models.modeling_utils import ModelMixin
 from diffusers.models.normalization import AdaLayerNormContinuous, AdaLayerNormZero, AdaLayerNormZeroSingle
-from sqlalchemy.sql.functions import current_timestamp
+from diffusers.utils import USE_PEFT_BACKEND, logging, scale_lora_layers, unscale_lora_layers
+from diffusers.utils.torch_utils import maybe_allow_in_graph
 
 logger = logging.get_logger(__name__)  # pylint: disable=invalid-name
 
@@ -82,8 +82,8 @@ class FluxAttnProcessor:
         attn: "FluxAttention",
         hidden_states: torch.Tensor,
         encoder_hidden_states: torch.Tensor = None,
-        attention_mask: Union[torch.Tensor, None] = None,
-        image_rotary_emb: Union[torch.Tensor, None] = None,
+        attention_mask: torch.Tensor | None = None,
+        image_rotary_emb: torch.Tensor | None = None,
     ) -> torch.Tensor:
         query, key, value, encoder_query, encoder_key, encoder_value = _get_qkv_projections(
             attn, hidden_states, encoder_hidden_states
@@ -136,9 +136,7 @@ class FluxIPAdapterAttnProcessor(torch.nn.Module):
 
     _attention_backend = None
 
-    def __init__(
-        self, hidden_size: int, cross_attention_dim: int, num_tokens=(4,), scale=1.0, device=None, dtype=None
-    ):
+    def __init__(self, hidden_size: int, cross_attention_dim: int, num_tokens=(4,), scale=1.0, device=None, dtype=None):
         super().__init__()
 
         if not hasattr(F, "scaled_dot_product_attention"):
@@ -176,10 +174,10 @@ class FluxIPAdapterAttnProcessor(torch.nn.Module):
         attn: "FluxAttention",
         hidden_states: torch.Tensor,
         encoder_hidden_states: torch.Tensor = None,
-        attention_mask: Union[torch.Tensor, None] = None,
-        image_rotary_emb: Union[torch.Tensor, None] = None,
-        ip_hidden_states: Union[List[torch.Tensor], None] = None,
-        ip_adapter_masks: Union[torch.Tensor, None] = None,
+        attention_mask: torch.Tensor | None = None,
+        image_rotary_emb: torch.Tensor | None = None,
+        ip_hidden_states: list[torch.Tensor] | None = None,
+        ip_adapter_masks: torch.Tensor | None = None,
     ) -> torch.Tensor:
         batch_size = hidden_states.shape[0]
 
@@ -275,12 +273,12 @@ class FluxAttention(torch.nn.Module, AttentionModuleMixin):
         dim_head: int = 64,
         dropout: float = 0.0,
         bias: bool = False,
-        added_kv_proj_dim: Union[int, None] = None,
-        added_proj_bias: Union[bool, None] = True,
+        added_kv_proj_dim: int | None = None,
+        added_proj_bias: bool | None = True,
         out_bias: bool = True,
         eps: float = 1e-5,
         out_dim: int = None,
-        context_pre_only: Union[bool, None] = None,
+        context_pre_only: bool | None = None,
         pre_only: bool = False,
         elementwise_affine: bool = True,
         processor=None,
@@ -325,9 +323,9 @@ class FluxAttention(torch.nn.Module, AttentionModuleMixin):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        encoder_hidden_states: Union[torch.Tensor, None] = None,
-        attention_mask: Union[torch.Tensor, None] = None,
-        image_rotary_emb: Union[torch.Tensor, None] = None,
+        encoder_hidden_states: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | None = None,
+        image_rotary_emb: torch.Tensor | None = None,
         **kwargs,
     ) -> torch.Tensor:
         attn_parameters = set(inspect.signature(self.processor.__call__).parameters.keys())
@@ -368,9 +366,9 @@ class FluxSingleTransformerBlock(nn.Module):
         hidden_states: torch.Tensor,
         encoder_hidden_states: torch.Tensor,
         temb: torch.Tensor,
-        image_rotary_emb: Union[Tuple[torch.Tensor, torch.Tensor], None] = None,
-        joint_attention_kwargs: Union[Dict[str, Any], None] = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        image_rotary_emb: tuple[torch.Tensor, torch.Tensor] | None = None,
+        joint_attention_kwargs: dict[str, Any] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         text_seq_len = encoder_hidden_states.shape[1]
         hidden_states = torch.cat([encoder_hidden_states, hidden_states], dim=1)
 
@@ -481,7 +479,9 @@ class FluxTransformerBlock(nn.Module):
 
 
 def find_correction_factor(num_rotations, dim, base, max_position_embeddings):
-    return (dim * math.log(max_position_embeddings/(num_rotations * 2 * math.pi)))/(2 * math.log(base)) #Inverse dim formula to find number of rotations
+    return (dim * math.log(max_position_embeddings / (num_rotations * 2 * math.pi))) / (
+                    2 * math.log(base)
+            )  # Inverse dim formula to find number of rotations
 
 
 def find_correction_range(low_ratio, high_ratio, dim, base, ori_max_pe_len):
@@ -490,12 +490,12 @@ def find_correction_range(low_ratio, high_ratio, dim, base, ori_max_pe_len):
     """
     low = np.floor(find_correction_factor(low_ratio, dim, base, ori_max_pe_len))
     high = np.ceil(find_correction_factor(high_ratio, dim, base, ori_max_pe_len))
-    return max(low, 0), min(high, dim-1) #Clamp values just in case
+    return max(low, 0), min(high, dim - 1)  # Clamp values just in case
 
 
 def linear_ramp_mask(min, max, dim):
     if min == max:
-        max += 0.001 #Prevent singularity
+        max += 0.001  # Prevent singularity
 
     linear_func = (torch.arange(dim, dtype=torch.float32) - min) / (max - min)
     ramp_func = torch.clamp(linear_func, 0, 1)
@@ -511,7 +511,7 @@ def find_newbase_ntk(dim, base, scale):
 
 def get_1d_rotary_pos_embed(
         dim: int,
-        pos: Union[np.ndarray, int],
+        pos: np.ndarray | int,
         theta: float = 10000.0,
         use_real=False,
         linear_factor=1.0,
@@ -532,7 +532,7 @@ def get_1d_rotary_pos_embed(
     if isinstance(pos, np.ndarray):
         pos = torch.from_numpy(pos)
     device = pos.device
-    dtype  = freqs_dtype
+    dtype = freqs_dtype
 
     # Dimension indices (even positions) matching the original implementation.
     idx = torch.arange(0, dim, 2, dtype=dtype, device=device) / dim  # α_i = i/D
@@ -540,10 +540,11 @@ def get_1d_rotary_pos_embed(
     if yarn and max_pe_len is not None and max_pe_len > ori_max_pe_len:
         if not isinstance(max_pe_len, torch.Tensor):
             max_pe_len = torch.tensor(max_pe_len, dtype=dtype, device=device)
-        scale = torch.clamp_min(max_pe_len / ori_max_pe_len, 1.0)     # s >= 1
+        scale = torch.clamp_min(max_pe_len / ori_max_pe_len, 1.0)  # s >= 1
 
         # =======================
         # === Resonance alignment ===
+
         # =======================                
         if resonance:
             L = torch.tensor(float(ori_max_pe_len), dtype=dtype, device=device)
@@ -575,18 +576,20 @@ def get_1d_rotary_pos_embed(
         if isinstance(new_base, torch.Tensor) and new_base.dim() > 0:
             new_base = new_base.view(-1, 1)
         new_base = torch.tensor(float(new_base), dtype=dtype, device=device)
-        freqs_ntk  = 1.0 / torch.exp(idx_eff * torch.log(new_base))  # [D/2]
+        freqs_ntk = 1.0 / torch.exp(idx_eff * torch.log(new_base))  # [D/2]
 
         # ---- YaRN β band: linear ↔ NTK interpolation (same as original logic) ----
         low, high = find_correction_range(beta_0, beta_1, dim, theta, ori_max_pe_len)
-        low = max(0, low); high = min(dim // 2, high)
-        mask_beta = (1 - linear_ramp_mask(low, high, dim // 2).to(device).to(dtype))
+        low = max(0, low)
+        high = min(dim // 2, high)
+        mask_beta = 1 - linear_ramp_mask(low, high, dim // 2).to(device).to(dtype)
         freqs = freqs_linear * (1 - mask_beta) + freqs_ntk * mask_beta
 
         # ---- YaRN γ band: high frequencies fall back to the base spectrum (same as original logic) ----
         low, high = find_correction_range(gamma_0, gamma_1, dim, theta, ori_max_pe_len)
-        low = max(0, low); high = min(dim // 2, high)
-        mask_gamma = (1 - linear_ramp_mask(low, high, dim // 2).to(device).to(dtype))
+        low = max(0, low)
+        high = min(dim // 2, high)
+        mask_gamma = 1 - linear_ramp_mask(low, high, dim // 2).to(device).to(dtype)
         freqs = freqs * (1 - mask_gamma) + freqs_base * mask_gamma
 
     else:
@@ -608,11 +611,17 @@ def get_1d_rotary_pos_embed(
         if yarn and max_pe_len is not None and max_pe_len > ori_max_pe_len:
             mscale = torch.where(scale <= 1., torch.tensor(1.0, device=scale.device, dtype=scale.dtype),
                                  0.1 * torch.log(scale) + 1.0)
+            mscale = torch.where(
+                scale <= 1.0, torch.tensor(1.0, device=scale.device, dtype=scale.dtype),
+                0.1 * torch.log(scale) + 1.0
+            )
             freqs_cos = freqs_cos * mscale
             freqs_sin = freqs_sin * mscale
         return freqs_cos, freqs_sin
     elif use_real:
-        return torch.cat([freqs.cos(), freqs.cos()], dim=-1).float(), torch.cat([freqs.sin(), freqs.sin()], dim=-1).float()
+        return torch.cat([freqs.cos(), freqs.cos()], dim=-1).float(), torch.cat(
+                        [freqs.sin(), freqs.sin()], dim=-1
+                ).float()
     else:
         return torch.polar(torch.ones_like(freqs), freqs)
 
@@ -622,9 +631,9 @@ class FluxPosEmbed(nn.Module):
     def __init__(
             self,
             theta: int,
-            axes_dim: List[int],
-            method: str = 'yarn',
-            base_resolution_hw: Union[Tuple[int, int], None] = None,  # Training (H, W) resolution in pixels used to decouple YARN.
+            axes_dim: list[int],
+            method: str = "yarn",
+            base_resolution_hw: tuple[int, int]| None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
             axis_order: str = "t-h-w",  # Axis semantics for ids; defaults to [time/text, H, W].
     ):
         super().__init__()
@@ -683,26 +692,26 @@ class FluxPosEmbed(nn.Module):
 
         for i in range(n_axes):
             common_kwargs = {
-                'dim': self.axes_dim[i],
-                'pos': pos[:, i],
-                'theta': self.theta,
-                'repeat_interleave_real': True,
-                'use_real': True,
-                'freqs_dtype': freqs_dtype,
+                "dim": self.axes_dim[i],
+                "pos": pos[:, i],
+                "theta": self.theta,
+                "repeat_interleave_real": True,
+                "use_real": True,
+                "freqs_dtype": freqs_dtype,
             }
 
             # === Core: decide per axis whether to enable YARN using that axis's own training baseline length. ===
             base_len = axis_to_base_len.get(i, None)
 
             if self.method == 'yarn' and base_len is not None:
-                current_len = self._span_length(pos[:, i])        # Current patch count for this axis (H_cur or W_cur).
+                current_len = self._span_length(pos[:, i])  # Current patch count for this axis (H_cur or W_cur).
                 if current_len > base_len:
                     max_pe_len = torch.tensor(current_len, dtype=freqs_dtype, device=pos.device)
                     cos, sin = get_1d_rotary_pos_embed(
                         **common_kwargs,
                         yarn=True,
                         max_pe_len=max_pe_len,
-                        ori_max_pe_len=base_len,           # Each axis uses its own training baseline length (Vision-YARN key idea).
+                        ori_max_pe_len=base_len, # Each axis uses its own training baseline length (Vision-YARN key idea).
                     )
                 else:
                     # Still within the training window, so YARN is not required.
@@ -739,7 +748,7 @@ class FluxTransformer2DModel(
         self,
         patch_size: int = 1,
         in_channels: int = 64,
-        out_channels: Union[int, None] = None,
+        out_channels: int | None = None,
         num_layers: int = 19,
         num_single_layers: int = 38,
         attention_head_dim: int = 128,
@@ -747,18 +756,14 @@ class FluxTransformer2DModel(
         joint_attention_dim: int = 4096,
         pooled_projection_dim: int = 768,
         guidance_embeds: bool = False,
-        axes_dims_rope: Tuple[int, int, int] = (16, 56, 56),
-        method: str = 'yarn'
+        axes_dims_rope: tuple[int, int, int] = (16, 56, 56),
+        method: str = "yarn",
     ):
         super().__init__()
         self.out_channels = out_channels or in_channels
         self.inner_dim = num_attention_heads * attention_head_dim
 
-        self.pos_embed = FluxPosEmbed(
-            theta=10000,
-            axes_dim=axes_dims_rope,
-            method=method
-        )
+        self.pos_embed = FluxPosEmbed(theta=10000, axes_dim=axes_dims_rope, method=method)
 
         text_time_guidance_cls = (
             CombinedTimestepGuidanceTextProjEmbeddings if guidance_embeds else CombinedTimestepTextProjEmbeddings
@@ -806,12 +811,12 @@ class FluxTransformer2DModel(
         img_ids: torch.Tensor = None,
         txt_ids: torch.Tensor = None,
         guidance: torch.Tensor = None,
-        joint_attention_kwargs: Union[Dict[str, Any], None] = None,
+        joint_attention_kwargs: dict[str, Any] | None = None,
         controlnet_block_samples=None,
         controlnet_single_block_samples=None,
         return_dict: bool = True,
         controlnet_blocks_repeat: bool = False,
-    ) -> Union[torch.Tensor, Transformer2DModelOutput]:
+    ) -> torch.Tensor | Transformer2DModelOutput:
         if joint_attention_kwargs is not None:
             joint_attention_kwargs = joint_attention_kwargs.copy()
             lora_scale = joint_attention_kwargs.pop("scale", 1.0)

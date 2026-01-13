@@ -572,4 +572,5 @@ def may_enable_cache_dit(pipeline: Any, od_config: OmniDiffusionConfig) -> Optio
 
     backend = CacheDiTBackend(od_config.cache_config)
     backend.enable(pipeline)
+
     return backend if backend.is_enabled() else None
