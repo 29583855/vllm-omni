@@ -633,7 +633,6 @@ class FluxPosEmbed(nn.Module):
         axes_dim: list[int],
         method: str = "yarn",
         base_resolution_hw: tuple[int, int]| None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
-        | None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
         axis_order: str = "t-h-w",  # Axis semantics for ids; defaults to [time/text, H, W].
     ):
         super().__init__()
