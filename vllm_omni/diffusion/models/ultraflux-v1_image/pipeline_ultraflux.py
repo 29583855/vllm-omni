@@ -972,7 +972,7 @@ class UltraFluxPipeline(nn.Module):
                             max_sequence_length = int(max_len),
                             generator = generator,
                         )
-        
+            
         images: list[Image.Image] = list(out.images)
 
         if save_dir:
