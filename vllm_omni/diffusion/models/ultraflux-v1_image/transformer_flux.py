@@ -480,8 +480,8 @@ class FluxTransformerBlock(nn.Module):
 
 def find_correction_factor(num_rotations, dim, base, max_position_embeddings):
     return (dim * math.log(max_position_embeddings / (num_rotations * 2 * math.pi))) / (
-                    2 * math.log(base)
-            )  # Inverse dim formula to find number of rotations
+            2 * math.log(base)
+    )  # Inverse dim formula to find number of rotations
 
 
 def find_correction_range(low_ratio, high_ratio, dim, base, ori_max_pe_len):
@@ -510,20 +510,20 @@ def find_newbase_ntk(dim, base, scale):
 
 
 def get_1d_rotary_pos_embed(
-        dim: int,
-        pos: np.ndarray | int,
-        theta: float = 10000.0,
-        use_real=False,
-        linear_factor=1.0,
-        ntk_factor=1.0,
-        repeat_interleave_real=True,
-        freqs_dtype=torch.float32,
-        yarn=True,
-        max_pe_len=None,
-        ori_max_pe_len=64,
-        current_timestep=1.0,
-        resonance: bool = True,
-        resonance_min_rot: float = 1.0,
+    dim: int,
+    pos: np.ndarray | int,
+    theta: float = 10000.0,
+    use_real=False,
+    linear_factor=1.0,
+    ntk_factor=1.0,
+    repeat_interleave_real=True,
+    freqs_dtype=torch.float32,
+    yarn=True,
+    max_pe_len=None,
+    ori_max_pe_len=64,
+    current_timestep=1.0,
+    resonance: bool = True,
+    resonance_min_rot: float = 1.0,
 ):
     assert dim % 2 == 0
 
@@ -544,6 +544,7 @@ def get_1d_rotary_pos_embed(
 
         # =======================
         # === Resonance alignment ===
+
 
         # =======================                
         if resonance:
@@ -609,19 +610,18 @@ def get_1d_rotary_pos_embed(
         freqs_cos = freqs.cos().repeat_interleave(2, dim=1, output_size=freqs.shape[1] * 2).float()
         freqs_sin = freqs.sin().repeat_interleave(2, dim=1, output_size=freqs.shape[1] * 2).float()
         if yarn and max_pe_len is not None and max_pe_len > ori_max_pe_len:
-            mscale = torch.where(scale <= 1., torch.tensor(1.0, device=scale.device, dtype=scale.dtype),
-                                 0.1 * torch.log(scale) + 1.0)
+            mscale = torch.where(scale <= 1.0, torch.tensor(1.0, device=scale.device, dtype=scale.dtype), 0.1 * torch.log(scale) + 1.0
+            )
             mscale = torch.where(
-                scale <= 1.0, torch.tensor(1.0, device=scale.device, dtype=scale.dtype),
-                0.1 * torch.log(scale) + 1.0
+                scale <= 1.0, torch.tensor(1.0, device=scale.device, dtype=scale.dtype), 0.1 * torch.log(scale) + 1.0
             )
             freqs_cos = freqs_cos * mscale
             freqs_sin = freqs_sin * mscale
         return freqs_cos, freqs_sin
     elif use_real:
         return torch.cat([freqs.cos(), freqs.cos()], dim=-1).float(), torch.cat(
-                        [freqs.sin(), freqs.sin()], dim=-1
-                ).float()
+    [freqs.sin(), freqs.sin()], dim=-1
+        ).float()
     else:
         return torch.polar(torch.ones_like(freqs), freqs)
 
@@ -629,12 +629,13 @@ def get_1d_rotary_pos_embed(
 
 class FluxPosEmbed(nn.Module):
     def __init__(
-            self,
-            theta: int,
-            axes_dim: list[int],
-            method: str = "yarn",
-            base_resolution_hw: tuple[int, int]| None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
-            axis_order: str = "t-h-w",  # Axis semantics for ids; defaults to [time/text, H, W].
+        self,
+        theta: int,
+        axes_dim: list[int],
+        method: str = "yarn",
+        base_resolution_hw: tuple[int, int]| None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
+        | None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
+        axis_order: str = "t-h-w",  # Axis semantics for ids; defaults to [time/text, H, W].
     ):
         super().__init__()
         self.theta = theta
@@ -711,7 +712,7 @@ class FluxPosEmbed(nn.Module):
                         **common_kwargs,
                         yarn=True,
                         max_pe_len=max_pe_len,
-                        ori_max_pe_len=base_len, # Each axis uses its own training baseline length (Vision-YARN key idea).
+                        ori_max_pe_len=base_len,  # Each axis uses its own training baseline length (Vision-YARN key idea).
                     )
                 else:
                     # Still within the training window, so YARN is not required.

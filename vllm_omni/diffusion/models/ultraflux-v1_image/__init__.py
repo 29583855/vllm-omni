@@ -5,5 +5,4 @@ from .pipeline_ultraflux import UltraFluxPipeline
 
 __all__ = [
     "UltraFluxPipeline",
-
 ]
