@@ -542,11 +542,6 @@ def get_1d_rotary_pos_embed(
             max_pe_len = torch.tensor(max_pe_len, dtype=dtype, device=device)
         scale = torch.clamp_min(max_pe_len / ori_max_pe_len, 1.0)  # s >= 1
 
-        # =======================
-        # === Resonance alignment ===
-
-
-        # =======================                
         if resonance:
             L = torch.tensor(float(ori_max_pe_len), dtype=dtype, device=device)
             theta_t = torch.tensor(theta, dtype=dtype, device=device)
