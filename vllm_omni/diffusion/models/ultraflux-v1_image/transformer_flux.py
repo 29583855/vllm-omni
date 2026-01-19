@@ -619,7 +619,7 @@ def get_1d_rotary_pos_embed(
         return freqs_cos, freqs_sin
     elif use_real:
         return torch.cat([freqs.cos(), freqs.cos()], dim=-1).float(), torch.cat(
-     [freqs.sin(), freqs.sin()], dim=-1
+                        [freqs.sin(), freqs.sin()], dim=-1
         ).float()
     else:
         return torch.polar(torch.ones_like(freqs), freqs)
@@ -702,6 +702,7 @@ class FluxPosEmbed(nn.Module):
 
             # === Core: decide per axis whether to enable YARN using that axis's own training baseline length. ===
             base_len = axis_to_base_len.get(i, None)
+
 
             if self.method == 'yarn' and base_len is not None:
                 current_len = self._span_length(pos[:, i])  # Current patch count for this axis (H_cur or W_cur).
