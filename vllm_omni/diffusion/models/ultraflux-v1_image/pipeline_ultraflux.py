@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-# SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 import inspect
 import os
@@ -109,7 +108,7 @@ def retrieve_timesteps(
     return timesteps, num_inference_steps
 
 
- class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
+class FluxPipeline(DiffusionPipeline, FluxLoraLoaderMixin):
 
     model_cpu_offload_seq = "text_encoder->text_encoder_2->transformer->vae"
     _optional_components = []
@@ -972,7 +971,7 @@ class UltraFluxPipeline(nn.Module):
                             max_sequence_length = int(max_len),
                             generator = generator,
                     )
-                    
+
         images: list[Image.Image] = list(out.images)
 
         if save_dir:

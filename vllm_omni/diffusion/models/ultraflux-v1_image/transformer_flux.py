@@ -13,9 +13,9 @@
 # limitations under the License.
 
 import inspect
-
 import math
 from typing import Any
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -480,7 +480,7 @@ class FluxTransformerBlock(nn.Module):
 
 def find_correction_factor(num_rotations, dim, base, max_position_embeddings):
     return (dim * math.log(max_position_embeddings / (num_rotations * 2 * math.pi))) / (
-            2 * math.log(base)
+        2 * math.log(base)
     )  # Inverse dim formula to find number of rotations
 
 
@@ -543,7 +543,6 @@ def get_1d_rotary_pos_embed(
         scale = torch.clamp_min(max_pe_len / ori_max_pe_len, 1.0)  # s >= 1
 
         # === Resonance alignment ===
-
 
         # =======================
         if resonance:
@@ -609,7 +608,8 @@ def get_1d_rotary_pos_embed(
         freqs_cos = freqs.cos().repeat_interleave(2, dim=1, output_size=freqs.shape[1] * 2).float()
         freqs_sin = freqs.sin().repeat_interleave(2, dim=1, output_size=freqs.shape[1] * 2).float()
         if yarn and max_pe_len is not None and max_pe_len > ori_max_pe_len:
-            mscale = torch.where(scale <= 1.0, torch.tensor(1.0, device=scale.device, dtype=scale.dtype), 0.1 * torch.log(scale) + 1.0
+            mscale = torch.where(
+                scale <= 1.0, torch.tensor(1.0, device=scale.device, dtype=scale.dtype), 0.1 * torch.log(scale) + 1.0
             )
             mscale = torch.where(
                 scale <= 1.0, torch.tensor(1.0, device=scale.device, dtype=scale.dtype), 0.1 * torch.log(scale) + 1.0
@@ -619,7 +619,7 @@ def get_1d_rotary_pos_embed(
         return freqs_cos, freqs_sin
     elif use_real:
         return torch.cat([freqs.cos(), freqs.cos()], dim=-1).float(), torch.cat(
-    [freqs.sin(), freqs.sin()], dim=-1
+     [freqs.sin(), freqs.sin()], dim=-1
         ).float()
     else:
         return torch.polar(torch.ones_like(freqs), freqs)
@@ -632,7 +632,8 @@ class FluxPosEmbed(nn.Module):
         theta: int,
         axes_dim: list[int],
         method: str = "yarn",
-        base_resolution_hw: tuple[int, int]| None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
+        base_resolution_hw: tuple[int, int]
+        | None = None,  # Training (H, W) resolution in pixels used to decouple YARN.
         axis_order: str = "t-h-w",  # Axis semantics for ids; defaults to [time/text, H, W].
     ):
         super().__init__()
