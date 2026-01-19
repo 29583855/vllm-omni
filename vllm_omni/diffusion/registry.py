@@ -74,20 +74,22 @@ _DIFFUSION_MODELS = {
         "pipeline_sd3",
         "StableDiffusion3Pipeline",
     ),
-<<<<<<< HEAD
     # UltraFlux
     "FluxPipeline": (
         "ultraflux-v1_image",
         "pipeline_ultraflux",
         "UltraFluxPipeline",
-    ),  # FluxPipeline
-=======
+    ),
     "Flux2KleinPipeline": (
         "flux2_klein",
         "pipeline_flux2_klein",
         "Flux2KleinPipeline",
     ),
->>>>>>> a7f9926 ([Model] add flux2 klein (#809))
+    "Flux2KleinPipeline": (
+        "flux2_klein",
+        "pipeline_flux2_klein",
+        "Flux2KleinPipeline",
+    ),
 }
 
 

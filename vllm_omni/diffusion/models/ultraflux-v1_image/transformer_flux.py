@@ -20,7 +20,6 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
 from diffusers.configuration_utils import ConfigMixin, register_to_config
 from diffusers.loaders import FluxTransformer2DLoadersMixin, FromOriginalModelMixin, PeftAdapterMixin
 from diffusers.models.attention import AttentionMixin, AttentionModuleMixin, FeedForward
@@ -332,8 +331,11 @@ class FluxAttention(torch.nn.Module, AttentionModuleMixin):
         quiet_attn_parameters = {"ip_adapter_masks", "ip_hidden_states"}
         unused_kwargs = [k for k, _ in kwargs.items() if k not in attn_parameters and k not in quiet_attn_parameters]
         if len(unused_kwargs) > 0:
+            proc_name = self.processor.__class__.__name__
             logger.warning(
-                f"joint_attention_kwargs {unused_kwargs} are not expected by {self.processor.__class__.__name__} and will be ignored."
+                "joint_attention_kwargs %s are not expected by %s and will be ignored.",
+                unused_kwargs,
+                proc_name,
             )
         kwargs = {k: w for k, w in kwargs.items() if k in attn_parameters}
         return self.processor(self, hidden_states, encoder_hidden_states, attention_mask, image_rotary_emb, **kwargs)
@@ -426,9 +428,9 @@ class FluxTransformerBlock(nn.Module):
         hidden_states: torch.Tensor,
         encoder_hidden_states: torch.Tensor,
         temb: torch.Tensor,
-        image_rotary_emb: Union[Tuple[torch.Tensor, torch.Tensor], None] = None,
-        joint_attention_kwargs: Union[Dict[str, Any], None] = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        image_rotary_emb: tuple[torch.Tensor, torch.Tensor] | None = None,
+        joint_attention_kwargs: dict[str, Any] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         norm_hidden_states, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.norm1(hidden_states, emb=temb)
 
         norm_encoder_hidden_states, c_gate_msa, c_shift_mlp, c_scale_mlp, c_gate_mlp = self.norm1_context(
@@ -559,7 +561,6 @@ def get_1d_rotary_pos_embed(
         else:
             idx_eff = idx
 
-
         # ---- YaRN basis spectra (using resonance-aligned idx_eff) ----
         beta_0, beta_1 = 1.25, 0.75
         gamma_0, gamma_1 = 16, 2
@@ -592,7 +593,7 @@ def get_1d_rotary_pos_embed(
         freqs = freqs * (1 - mask_gamma) + freqs_base * mask_gamma
 
     else:
-        # Within the training window or when YARN is disabled: keep the original RoPE (supports ntk_factor / linear_factor).
+        # Within training window or when YARN is disabled: keep original RoPE (respects ntk_factor/linear_factor).
         theta_ntk = theta * ntk_factor
         idx0 = torch.arange(0, dim, 2, dtype=dtype, device=device) / dim
         freqs = 1.0 / torch.exp(idx0 * torch.log(torch.tensor(theta_ntk, dtype=dtype, device=device)))
@@ -619,11 +620,10 @@ def get_1d_rotary_pos_embed(
         return freqs_cos, freqs_sin
     elif use_real:
         return torch.cat([freqs.cos(), freqs.cos()], dim=-1).float(), torch.cat(
-                        [freqs.sin(), freqs.sin()], dim=-1
+            [freqs.sin(), freqs.sin()], dim=-1
         ).float()
     else:
         return torch.polar(torch.ones_like(freqs), freqs)
-
 
 
 class FluxPosEmbed(nn.Module):
@@ -703,16 +703,16 @@ class FluxPosEmbed(nn.Module):
             # === Core: decide per axis whether to enable YARN using that axis's own training baseline length. ===
             base_len = axis_to_base_len.get(i, None)
 
-
-            if self.method == 'yarn' and base_len is not None:
+            if self.method == "yarn" and base_len is not None:
                 current_len = self._span_length(pos[:, i])  # Current patch count for this axis (H_cur or W_cur).
                 if current_len > base_len:
                     max_pe_len = torch.tensor(current_len, dtype=freqs_dtype, device=pos.device)
+                    # Each axis uses its own training baseline length (Vision-YARN key idea).
                     cos, sin = get_1d_rotary_pos_embed(
                         **common_kwargs,
                         yarn=True,
                         max_pe_len=max_pe_len,
-                        ori_max_pe_len=base_len,  # Each axis uses its own training baseline length (Vision-YARN key idea).
+                        ori_max_pe_len=base_len,
                     )
                 else:
                     # Still within the training window, so YARN is not required.
