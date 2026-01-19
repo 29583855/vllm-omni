@@ -85,6 +85,12 @@ _DIFFUSION_MODELS = {
         "pipeline_flux2_klein",
         "Flux2KleinPipeline",
     ),
+    # UltraFlux
+    "FluxPipeline": (
+        "ultraflux-v1_image",
+        "pipeline_ultraflux",
+        "UltraFluxPipeline",
+    ),
 }
 
 
