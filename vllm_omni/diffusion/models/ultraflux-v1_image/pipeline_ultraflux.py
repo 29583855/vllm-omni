@@ -764,7 +764,6 @@ class UltraFluxPipeline(nn.Module):
         self._apply_vae_optimizations()
         self.eval()
 
-    +
 
     def _iter_submodules(self) -> list[tuple[str, nn.Module]]:
         mods: list[tuple[str, nn.Module]] = []
