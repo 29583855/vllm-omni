@@ -789,7 +789,7 @@ class UltraFluxPipeline(nn.Module):
             pfx = f"{prefix}.{name}" if prefix else name
             yield from m.named_parameters(prefix=pfx, recurse=recurse)
 
-    def load_weights(self, weights_iter: Iterable[tuple[str, torch.Tensor]]):
+    def load_weights(self, weights_iter: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """
         vLLM loader yields (name, tensor) pairs.
 
