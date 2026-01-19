@@ -303,7 +303,7 @@ class Flux2SingleTransformerBlock(nn.Module):
         bias: bool = False,
     ):
         super().__init__()
-        self.norm = RMSNorm(dim, eps=eps)
+        self.norm = nn.LayerNorm(dim, elementwise_affine=False, eps=eps)
         self.attn = Flux2ParallelSelfAttention(
             query_dim=dim,
             dim_head=attention_head_dim,
@@ -363,8 +363,8 @@ class Flux2TransformerBlock(nn.Module):
         bias: bool = False,
     ):
         super().__init__()
-        self.norm1 = RMSNorm(dim, eps=eps)
-        self.norm1_context = RMSNorm(dim, eps=eps)
+        self.norm1 = nn.LayerNorm(dim, elementwise_affine=False, eps=eps)
+        self.norm1_context = nn.LayerNorm(dim, elementwise_affine=False, eps=eps)
 
         self.attn = Flux2Attention(
             query_dim=dim,
@@ -378,10 +378,10 @@ class Flux2TransformerBlock(nn.Module):
             eps=eps,
         )
 
-        self.norm2 = RMSNorm(dim, eps=eps)
+        self.norm2 = nn.LayerNorm(dim, elementwise_affine=False, eps=eps)
         self.ff = Flux2FeedForward(dim=dim, dim_out=dim, mult=mlp_ratio, bias=bias)
 
-        self.norm2_context = RMSNorm(dim, eps=eps)
+        self.norm2_context = nn.LayerNorm(dim, elementwise_affine=False, eps=eps)
         self.ff_context = Flux2FeedForward(dim=dim, dim_out=dim, mult=mlp_ratio, bias=bias)
 
     def forward(
@@ -500,7 +500,7 @@ class Flux2Modulation(nn.Module):
     def __init__(self, dim: int, mod_param_sets: int = 2, bias: bool = False):
         super().__init__()
         self.mod_param_sets = mod_param_sets
-        self.linear = ReplicatedLinear(dim, dim * 3 * self.mod_param_sets, bias=bias)
+        self.linear = nn.Linear(dim, dim * 3 * self.mod_param_sets, bias=bias)
         self.act_fn = nn.SiLU()
 
     def forward(self, temb: torch.Tensor) -> tuple[tuple[torch.Tensor, torch.Tensor, torch.Tensor], ...]:
