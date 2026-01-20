@@ -1,12 +1,19 @@
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import Qwen3OmniMoeTextConfig
+from vllm.config import VllmConfig
 from vllm.engine.arg_utils import EngineArgs
 from vllm.logger import init_logger
 from vllm.transformers_utils.config import get_hf_text_config
 from vllm.v1.engine.async_llm import AsyncEngineArgs
 
 from vllm_omni.config import OmniModelConfig
+
+if TYPE_CHECKING:
+    from vllm.usage.usage_lib import UsageContext
+else:
+    UsageContext = Any
 
 logger = init_logger(__name__)
 
@@ -161,6 +168,12 @@ class AsyncOmniEngineArgs(AsyncEngineArgs):
         # and adding the new omni-specific fields
         config_dict = base_config.__dict__.copy()
 
+        # [BUGFIX]: enable_mm_embeds: true need this to be correctly passed to OmniModelConfig
+        config_dict = {
+            **(getattr(mm := config_dict.pop("multimodal_config", None), "__dict__", mm or {})),
+            **config_dict,
+        }
+
         # Add the new omni-specific fields
         config_dict["stage_id"] = self.stage_id
         config_dict["model_stage"] = self.model_stage
@@ -175,3 +188,17 @@ class AsyncOmniEngineArgs(AsyncEngineArgs):
         omni_config.hf_config.architectures = omni_config.architectures
 
         return omni_config
+
+    def create_engine_config(
+        self,
+        usage_context: UsageContext | None = None,
+        headless: bool = False,
+    ) -> VllmConfig:
+        if self.scheduling_policy not in ["fcfs", "priority"]:
+            # temporarily set the scheduling_policy to fcfs to bypass the check in SchedulerConfig
+            logger.debug(
+                "temporarily set the scheduling_policy to fcfs to bypass the check in SchedulerConfig. "
+                "the policy will be changed back to omni_modality_aware inside OmniModalityAwareScheduler"
+            )
+            self.scheduling_policy = "fcfs"
+        return super().create_engine_config(usage_context, headless)
