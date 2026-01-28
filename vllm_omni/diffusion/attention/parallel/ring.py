@@ -20,6 +20,7 @@ from vllm_omni.diffusion.distributed.group_coordinator import SequenceParallelGr
 
 # from vllm_omni.diffusion.attention.backends.ring_selector import AttnType # Already imported above
 from vllm_omni.diffusion.forward_context import get_forward_context
+from vllm_omni.utils import is_npu
 
 if TYPE_CHECKING:
     from vllm_omni.diffusion.attention.backends.abstract import AttentionMetadata
@@ -117,11 +118,13 @@ class RingParallelAttention:
                 backend_pref = None
 
         # Fallback for FP32 or if Flash Attention is not available
-        if query.dtype == torch.float32 or not HAS_FLASH_ATTN:
+        if (query.dtype == torch.float32 or not HAS_FLASH_ATTN) and not is_npu():
             if not HAS_FLASH_ATTN and backend_pref != "sdpa":
                 logger = init_logger(__name__)
                 logger.warning_once("Flash Attention is not available! Force enabling SDPA.")
             backend_pref = "sdpa"
+        elif is_npu():
+            backend_pref = "npu"
 
         # Extract joint tensors
         joint_key, joint_value = None, None
@@ -163,7 +166,7 @@ class RingParallelAttention:
             deterministic=False,
             # return_attn_probs=False, # Removed as it might not be supported in signature
             group=self._sp_group.ring_group,
-            attn_type=AttnType.FA,
+            attn_type=AttnType.FA if backend_pref != "npu" else AttnType.NPU,
             joint_tensor_key=joint_key,
             joint_tensor_value=joint_value,
             joint_strategy=joint_strategy,
