@@ -85,11 +85,10 @@ _DIFFUSION_MODELS = {
         "pipeline_sd3",
         "StableDiffusion3Pipeline",
     ),
-    # UltraFlux
-    "FluxPipeline": (
-        "ultraflux-v1_image",
-        "pipeline_ultraflux",
-        "UltraFluxPipeline",
+    "HunyuanImage3ForCausalMM": (
+        "hunyuan_image_3",
+        "pipeline_hunyuan_image_3",
+        "HunyuanImage3Pipeline",
     ),
     "Flux2KleinPipeline": (
         "flux2_klein",
