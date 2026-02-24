@@ -13,6 +13,7 @@ from vllm_omni.diffusion.data import OmniDiffusionConfig
 from vllm_omni.diffusion.hooks import HookRegistry, ModelHook
 from vllm_omni.diffusion.model_loader.diffusers_loader import DiffusersPipelineLoader
 from vllm_omni.diffusion.models.bagel.pipeline_bagel import BagelPipeline
+from vllm_omni.diffusion.models.glm_image.pipeline_glm_image import GlmImagePipeline
 
 
 class DataCollectionHook(ModelHook):
@@ -82,6 +83,31 @@ class BagelAdapter:
         transformer._forward_flow = transformer.forward
 
 
+class GlmImageAdapter:
+    """Adapter for GLM-Image model."""
+
+    @staticmethod
+    def load_pipeline(model_path: str, device: str = "cuda", dtype: torch.dtype = torch.bfloat16):
+        od_config = OmniDiffusionConfig.from_kwargs(model=model_path, dtype=dtype)
+        od_config.model_class_name = "GlmImagePipeline"
+
+        pipeline = GlmImagePipeline(od_config=od_config)
+        loader = DiffusersPipelineLoader(LoadConfig())
+        loader.load_weights(pipeline)
+        pipeline.to(device)
+
+        return pipeline
+
+    @staticmethod
+    def get_transformer(pipeline: Any) -> tuple[Any, str]:
+        return pipeline.transformer, "GlmImageTransformer2DModel"
+
+    @staticmethod
+    def install_hook(transformer: Any, hook: Any) -> None:
+        registry = HookRegistry.get_or_create(transformer)
+        registry.register_hook(hook._HOOK_NAME, hook)
+
+
 class DefaultAdapter:
     """Default adapter for standard diffusers pipelines."""
 
@@ -101,6 +127,7 @@ class DefaultAdapter:
 
 _MODEL_ADAPTERS: dict[str, type] = {
     "Bagel": BagelAdapter,
+    "GlmImage": GlmImageAdapter,
 }
 
 _EPSILON = 1e-6

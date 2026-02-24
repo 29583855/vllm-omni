@@ -380,6 +380,126 @@ def extract_bagel_context(
     )
 
 
+def extract_glmimage_context(
+    module: nn.Module,
+    hidden_states: torch.Tensor,
+    encoder_hidden_states: torch.Tensor,
+    prior_token_id: torch.Tensor,
+    prior_token_drop: torch.Tensor,
+    timestep: torch.Tensor,
+    target_size: torch.Tensor,
+    crop_coords: torch.Tensor,
+    attention_mask: torch.Tensor | None = None,
+    image_rotary_emb: tuple[torch.Tensor, torch.Tensor] | None = None,
+    kv_cache=None,
+    attention_kwargs: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> CacheContext:
+    from diffusers.models.modeling_outputs import Transformer2DModelOutput
+
+    if not hasattr(module, "transformer_blocks") or len(module.transformer_blocks) == 0:
+        raise ValueError("Module must contain transformer_blocks.")
+
+    device = hidden_states.device
+    dtype = hidden_states.dtype
+    return_dict = kwargs.get("return_dict", True)
+
+    orig_batch, orig_c, orig_h, orig_w = hidden_states.shape
+
+    if image_rotary_emb is None:
+        image_rotary_emb = module.rope(hidden_states)
+        image_rotary_emb = (
+            image_rotary_emb[0].to(device),
+            image_rotary_emb[1].to(device),
+        )
+
+    hidden_states = module.image_projector(hidden_states)
+    encoder_hidden_states = module.glyph_projector(encoder_hidden_states)
+
+    prior_embedding = module.prior_token_embedding(prior_token_id).clone()
+    prior_embedding[prior_token_drop] *= 0.0
+    prior_hidden_states = module.prior_projector(prior_embedding)
+    hidden_states = hidden_states + prior_hidden_states
+
+    target_size = target_size.to(device)
+    crop_coords = crop_coords.to(device)
+
+    timestep = timestep.to(device)
+    temb = module.time_condition_embed(
+        timestep,
+        target_size,
+        crop_coords,
+        dtype,
+    )
+
+    first_block = module.transformer_blocks[0]
+
+    (
+        norm_hidden_states,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+    ) = first_block.norm1(hidden_states, encoder_hidden_states, temb)
+
+    # Use image stream after AdaLayerNormZero as similarity signal.
+    # This is the dominant diffusion signal across timesteps.
+    modulated_input = norm_hidden_states
+
+    def run_transformer_blocks() -> tuple[torch.Tensor, torch.Tensor]:
+        h = hidden_states
+        e = encoder_hidden_states
+        kv_cache_mode = kv_cache.mode if kv_cache is not None else None
+
+        for layer_idx, block in enumerate(module.transformer_blocks):
+            layer_kv_cache = kv_cache[layer_idx] if kv_cache is not None else None
+
+            h, e = block(
+                hidden_states=h,
+                encoder_hidden_states=e,
+                temb=temb,
+                image_rotary_emb=image_rotary_emb,
+                attention_mask=attention_mask,
+                attention_kwargs=attention_kwargs,
+                kv_cache=layer_kv_cache,
+                kv_cache_mode=kv_cache_mode,
+            )
+
+        return (h, e)
+
+    def postprocess(h: torch.Tensor):
+        h = module.norm_out(h, temb)
+        h = module.proj_out(h)
+
+        # Reconstruct spatial layout from patch tokens using original latent shape.
+        # Mirrors GlmImageTransformer2DModel.forward() unpatchify logic.
+        p = module.patch_size
+        post_patch_height = orig_h // p
+        post_patch_width = orig_w // p
+
+        h = h.reshape(orig_batch, post_patch_height, post_patch_width, -1, p, p)
+        output = h.permute(0, 3, 1, 4, 2, 5).flatten(4, 5).flatten(2, 3)
+
+        if not return_dict:
+            return (output,)
+        return Transformer2DModelOutput(sample=output)
+
+    return CacheContext(
+        modulated_input=modulated_input,
+        hidden_states=hidden_states,
+        encoder_hidden_states=encoder_hidden_states,
+        temb=temb,
+        run_transformer_blocks=run_transformer_blocks,
+        postprocess=postprocess,
+        extra_states=None,
+    )
+
+
 def extract_zimage_context(
     module: nn.Module,
     x: list[torch.Tensor],
@@ -576,6 +696,7 @@ EXTRACTOR_REGISTRY: dict[str, Callable] = {
     "QwenImageTransformer2DModel": extract_qwen_context,
     "Bagel": extract_bagel_context,
     "ZImageTransformer2DModel": extract_zimage_context,
+    "GlmImageTransformer2DModel": extract_glmimage_context,
     # Future models:
     # "FluxTransformer2DModel": extract_flux_context,
     # "CogVideoXTransformer3DModel": extract_cogvideox_context,
