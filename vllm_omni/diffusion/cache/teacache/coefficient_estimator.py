@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import json
 import types
 from typing import Any
 
 import numpy as np
 import torch
+from huggingface_hub import hf_hub_download
 from vllm.config import LoadConfig
 
 from vllm_omni.diffusion.cache.teacache.extractors import get_extractor
@@ -90,6 +92,11 @@ class GlmImageAdapter:
     def load_pipeline(model_path: str, device: str = "cuda", dtype: torch.dtype = torch.bfloat16):
         od_config = OmniDiffusionConfig.from_kwargs(model=model_path, dtype=dtype)
         od_config.model_class_name = "GlmImagePipeline"
+
+        tf_config_path = hf_hub_download(model_path, "transformer/config.json")
+        with open(tf_config_path) as f:
+            tf_cfg = json.load(f)
+        od_config.tf_model_config.params = tf_cfg
 
         pipeline = GlmImagePipeline(od_config=od_config)
         loader = DiffusersPipelineLoader(LoadConfig())
