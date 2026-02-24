@@ -37,6 +37,14 @@ _MODEL_COEFFICIENTS = {
         3.20000000e00,
         -2.00000000e-02,
     ],
+    # Calculated GLM-Image Coefficient
+    "GlmImageTransformer2DModel": [
+        -6071.632298241158,
+        1837.6579251847247,
+        -172.12278847677337,
+        7.159036598427308,
+        -0.07853601464946189,
+    ],
 }
 
 
