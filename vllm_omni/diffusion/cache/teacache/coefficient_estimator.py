@@ -101,9 +101,17 @@ class GlmImageAdapter:
         pipeline = GlmImagePipeline(od_config=od_config)
         loader = DiffusersPipelineLoader(LoadConfig())
         loader.load_weights(pipeline)
-        pipeline.to(device)
+        pipeline.transformer.to(device, dtype=dtype)
+        # GLM-Image bundles a large AR model alongside the DiT.
+        # Moving the full pipeline to GPU at once exceeds 80GB.
+        # For TeaCache coefficient estimation we only need the DiT transformer,
+        # so we move submodels selectively and offload the rest to CP
+        pipeline.vae.to(device, dtype=dtype)
+        pipeline.text_encoder.to(device, dtype=dtype)
+        # pipeline.model (the AR model) stays on CPU — it's not needed here
 
         return pipeline
+
 
     @staticmethod
     def get_transformer(pipeline: Any) -> tuple[Any, str]:
