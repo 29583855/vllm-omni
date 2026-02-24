@@ -112,7 +112,6 @@ class GlmImageAdapter:
 
         return pipeline
 
-
     @staticmethod
     def get_transformer(pipeline: Any) -> tuple[Any, str]:
         return pipeline.transformer, "GlmImageTransformer2DModel"
@@ -207,12 +206,15 @@ class TeaCacheCoefficientEstimator:
 
     def collect_from_prompt(self, prompt: str, **generate_kwargs):
         self.hook.start_collection()
-        from vllm_omni.diffusion.request import OmniDiffusionRequest
+        from vllm_omni.diffusion.request import OmniDiffusionRequest, OmniDiffusionSamplingParams
 
-        req = OmniDiffusionRequest(
-            prompt=prompt,
+        sampling_params = OmniDiffusionSamplingParams(
             num_inference_steps=generate_kwargs.get("num_inference_steps", 20),
             seed=generate_kwargs.get("seed", 42),
+        )
+        req = OmniDiffusionRequest(
+            prompts=[prompt],
+            sampling_params=sampling_params,
         )
         self.pipeline.forward(req)
         trajectory = self.hook.stop_collection()
