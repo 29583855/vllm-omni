@@ -102,11 +102,12 @@ class GlmImageAdapter:
         pipeline = GlmImagePipeline(od_config=od_config)
         loader = DiffusersPipelineLoader(LoadConfig())
         loader.load_weights(pipeline)
-        pipeline.transformer.to(device, dtype=dtype)
+
         # GLM-Image bundles a large AR model alongside the DiT.
         # Moving the full pipeline to GPU at once exceeds 80GB.
         # For TeaCache coefficient estimation we only need the DiT transformer,
         # so we move submodels selectively and offload the rest to CP
+        pipeline.transformer.to(device, dtype=dtype)
         pipeline.vae.to(device, dtype=dtype)
         pipeline.text_encoder.to(device, dtype=dtype)
         # pipeline.model (the AR model) stays on CPU — it's not needed here
@@ -202,7 +203,9 @@ class TeaCacheCoefficientEstimator:
         self.pipeline = adapter.load_pipeline(model_path, device, dtype)
         self.transformer, self.transformer_type = adapter.get_transformer(self.pipeline)
         self.hook = DataCollectionHook(self.transformer_type)
-        self.collected_data: list[list[tuple[np.ndarray, np.ndarray]]] = []
+        # Store only scalar diffs instead of raw numpy arrays to keep RAM flat
+        self.input_diffs: list[float] = []
+        self.output_diffs: list[float] = []
         adapter.install_hook(self.transformer, self.hook)
 
     def collect_from_prompt(self, prompt: str, **generate_kwargs):
@@ -219,8 +222,15 @@ class TeaCacheCoefficientEstimator:
         )
         self.pipeline.forward(req)
         trajectory = self.hook.stop_collection()
+
+        # Compute diffs immediately and discard raw arrays — keeps RAM flat
         if trajectory:
-            self.collected_data.append(trajectory)
+            for t in range(len(trajectory) - 1):
+                feat_in_curr, feat_out_curr = trajectory[t]
+                feat_in_next, feat_out_next = trajectory[t + 1]
+                self.input_diffs.append(calculate_relative_l1(feat_in_curr, feat_in_next))
+                self.output_diffs.append(calculate_relative_l1(feat_out_curr, feat_out_next))
+            del trajectory  # explicitly free the raw arrays
 
     def estimate(self, poly_order: int = 4) -> list[float]:
         """Estimate polynomial coefficients from collected data.
@@ -234,9 +244,17 @@ class TeaCacheCoefficientEstimator:
         Raises:
             RuntimeError: If no data has been collected
         """
-        if not self.collected_data:
+        if not self.input_diffs:
             raise RuntimeError(
                 "No data collected for coefficient estimation. "
                 "Call collect_from_prompt() at least once before calling estimate()."
             )
-        return estimate_teacache_coefficients(self.collected_data, poly_order)
+        x = np.array(self.input_diffs, dtype=np.float64)
+        y = np.array(self.output_diffs, dtype=np.float64)
+
+        print("Data statistics:")
+        print(f"  Count: {len(x)}")
+        print(f"  Input Diffs (x): min={x.min():.4e}, max={x.max():.4e}, mean={x.mean():.4e}")
+        print(f"  Output Diffs (y): min={y.min():.4e}, max={y.max():.4e}, mean={y.mean():.4e}")
+
+        return np.polyfit(x, y, poly_order).tolist()
