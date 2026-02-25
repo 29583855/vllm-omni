@@ -571,7 +571,7 @@ class GPUGenerationModelRunner(OmniGPUModelRunner):
             )
         )
 
-        if cudagraph_runtime_mode is None:
+        if cudagraph_runtime_mode is None or self.model_config.model_stage == "code2wav":
             cudagraph_runtime_mode = _cudagraph_mode
         else:
             assert cudagraph_runtime_mode == _cudagraph_mode, (

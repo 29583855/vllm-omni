@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import os
+import uuid
+import asyncio
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -9,7 +11,12 @@ from typing import Any
 import PIL.Image
 from vllm.logger import init_logger
 
-from vllm_omni.diffusion.data import OmniDiffusionConfig
+from vllm_omni.diffusion.data import (
+    OmniDiffusionConfig,
+    OmniACK,
+    OmniSleepTask,
+    OmniWakeTask
+    )
 from vllm_omni.diffusion.executor.abstract import DiffusionExecutor
 from vllm_omni.diffusion.registry import (
     DiffusionModelRegistry,
@@ -53,11 +60,16 @@ class DiffusionEngine:
         """
         self.od_config = od_config
 
+        if not hasattr(self.od_config, "stage_id"):
+            setattr(self.od_config, "stage_id", 2)
+
         self.post_process_func = get_diffusion_post_process_func(od_config)
         self.pre_process_func = get_diffusion_pre_process_func(od_config)
 
         executor_class = DiffusionExecutor.get_class(od_config)
         self.executor = executor_class(od_config)
+
+        self.orchestrator = None
 
         try:
             self._dummy_run()
@@ -379,3 +391,54 @@ class DiffusionEngine:
         # TODO implement it
         logger.warning("DiffusionEngine abort is not implemented yet")
         pass
+
+
+    async def sleep(self, level: int = 2, task_id: str | None = None) -> list[OmniACK]:
+        """
+        Deterministic Memory Reclamation Interface
+        Responsibilities: Initiate physical memory reclamation 
+        and wait for acknowledgments (ACKs) from all Workers.
+        """
+        task_id = task_id or str(uuid.uuid4())
+        resolver = getattr(self.orchestrator, "event_resolver", None) or getattr(self.orchestrator, "resolver", None)
+        if resolver is None:
+            logger.info(f"[Diffusion Engine Relay] Dispatching Sleep Task {task_id} (Level: {level})")
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(
+                None, 
+                self.collective_rpc, 
+                "handle_sleep_task", 
+                60.0, # Timeout
+                (OmniSleepTask(task_id=task_id, level=level),)
+            )
+        expected = self.executor.get_worker_count() if hasattr(self.executor, "get_worker_count") else 1
+        future = resolver.watch_task(task_id, expected_count=expected)
+        self.executor.send_rpc_request(
+            "handle_sleep_task", 
+            args=(OmniSleepTask(task_id=task_id, level=level),)
+        )
+        logger.info(f"[Diffusion Engine] Sleep Task {task_id} dispatched. Awaiting {expected} ACKs...")
+        return await asyncio.wait_for(future, timeout=60.0)
+
+    async def wake_up(self, tags: list[str] | None = None, task_id: str | None = None) -> list[OmniACK]:
+        """Deterministic wake-up interface"""
+        task_id = task_id or str(uuid.uuid4())
+        resolver = getattr(self.orchestrator, "event_resolver", None) or getattr(self.orchestrator, "resolver", None)
+        if resolver is None:
+            logger.info(f"[Diffusion Engine Relay] Dispatching Wake-up Task {task_id} to workers...")
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(
+                None,
+                self.collective_rpc,
+                "handle_wake_task",
+                120.0, # Timeout
+                (OmniWakeTask(task_id=task_id, tags=tags),)
+            )
+        expected = self.executor.get_worker_count() if hasattr(self.executor, "get_worker_count") else 1
+        future = resolver.watch_task(task_id, expected_count=expected)
+        self.executor.send_rpc_request(
+            "handle_wake_task",
+            args=(OmniWakeTask(task_id=task_id, tags=tags),)
+        )
+        logger.info(f"[Diffusion Engine] Wake-up Task {task_id} dispatched. Awaiting {expected} ACKs...")
+        return await asyncio.wait_for(future, timeout=60.0)

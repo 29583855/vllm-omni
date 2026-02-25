@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import Qwen3OmniMoeTextConfig
 import vllm.envs as envs
 from vllm.engine.arg_utils import AsyncEngineArgs, EngineArgs
 from vllm.logger import init_logger
@@ -74,7 +75,25 @@ class OmniEngineArgs(EngineArgs):
     stage_connector_spec: dict[str, Any] = field(default_factory=dict)
     async_chunk: bool = False
     omni_kv_config: dict | None = None
-    worker_type: str | None = None
+    video_pruning_rate: float = 0.99
+
+    def draw_hf_text_config(self, config_dict: dict) -> Qwen3OmniMoeTextConfig:
+        # transformers' get_text_config method is used to get the text config from thinker_config.
+        # to handle the case that each model stage has their own text config,
+        # we need to draw the text config from the corresponding model stage.
+        hf_config = config_dict["hf_config"]
+        hf_config_name = config_dict["hf_config_name"]
+        try:
+            # Try to get the stage-specific config (e.g., thinker_config, talker_config)
+            stage_config = getattr(hf_config, hf_config_name)
+            return stage_config.get_text_config()
+        except AttributeError:
+            # Fallback: if the attribute doesn't exist, use the default get_hf_text_config
+            logger.warning(
+                f"Config attribute '{hf_config_name}' not found in hf_config, "
+                "falling back to default get_hf_text_config"
+            )
+        return get_hf_text_config(hf_config)
 
     def __post_init__(self) -> None:
         load_omni_general_plugins()
@@ -230,9 +249,34 @@ class AsyncOmniEngineArgs(AsyncEngineArgs):
     stage_connector_spec: dict[str, Any] = field(default_factory=dict)
     async_chunk: bool = False
     omni_kv_config: dict | None = None
-    worker_type: str | None = None
+    video_pruning_rate: float = 0.99
+    worker_cls: str = None
+
+    def draw_hf_text_config(self, config_dict: dict) -> Qwen3OmniMoeTextConfig:
+        # transformers' get_text_config method is used to get the text config from thinker_config.
+        # to handle the case that each model stage has their own text config,
+        # we need to draw the text config from the corresponding model stage.
+        hf_config = config_dict["hf_config"]
+        hf_config_name = config_dict["hf_config_name"]
+        try:
+            # Try to get the stage-specific config (e.g., thinker_config, talker_config)
+            stage_config = getattr(hf_config, hf_config_name)
+            return stage_config.get_text_config()
+        except AttributeError:
+            # Fallback: if the attribute doesn't exist, use the default get_hf_text_config
+            logger.warning(
+                f"Config attribute '{hf_config_name}' not found in hf_config, "
+                "falling back to default get_hf_text_config"
+            )
+        return get_hf_text_config(hf_config)
 
     def __post_init__(self) -> None:
+        if self.worker_cls is None or self.worker_cls == "vllm.v1.worker.gpu_worker.Worker":
+            if self.model_stage in ["thinker", "talker"]:
+                self.worker_cls = "vllm_omni.worker.gpu_ar_worker.GPUARWorker"
+            elif self.model_stage == "generation":
+                self.worker_cls = "vllm_omni.worker.gpu_generation_worker.GPUGenerationWorker"
+
         load_omni_general_plugins()
         super().__post_init__()
 
@@ -279,7 +323,17 @@ class AsyncOmniEngineArgs(AsyncEngineArgs):
         mm_encoder_attn_backend = getattr(self, "mm_encoder_attn_backend", None)
         video_pruning_rate = getattr(self, "video_pruning_rate", 0.0)
 
-        # Build stage_connector_config from stage_connector_spec
+        if "multimodal_config" in config_dict:
+            mm = config_dict.pop("multimodal_config")
+            if mm and hasattr(mm, "__dict__"):
+                config_dict.update(mm.__dict__)
+
+        config_dict["stage_id"] = self.stage_id
+        config_dict["async_chunk"] = self.async_chunk
+        config_dict["model_stage"] = self.model_stage
+        config_dict["model_arch"] = self.model_arch
+        config_dict["engine_output_type"] = self.engine_output_type
+        
         stage_connector_config = {
             "name": self.stage_connector_spec.get("name", "SharedMemoryConnector"),
             "extra": self.stage_connector_spec.get("extra", {}).copy(),

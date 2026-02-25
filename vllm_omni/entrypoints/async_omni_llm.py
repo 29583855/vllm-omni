@@ -6,6 +6,9 @@ import socket
 from typing import TYPE_CHECKING
 
 import torch
+import uuid
+from typing import Any
+import vllm.envs as envs
 from vllm.config import VllmConfig
 from vllm.logger import init_logger
 from vllm.multimodal import MULTIMODAL_REGISTRY, MultiModalRegistry
@@ -22,6 +25,8 @@ from vllm.v1.metrics.loggers import StatLoggerFactory, StatLoggerManager
 from vllm_omni.engine.arg_utils import AsyncOmniEngineArgs
 from vllm_omni.engine.input_processor import OmniInputProcessor
 from vllm_omni.engine.output_processor import MultimodalOutputProcessor
+
+from vllm_omni.diffusion.data import OmniACK, OmniSleepTask, OmniWakeTask
 
 if TYPE_CHECKING:
     pass
@@ -116,6 +121,7 @@ class AsyncOmniLLM(AsyncLLM):
         self.input_processor = OmniInputProcessor(
             vllm_config=vllm_config,
             mm_registry=mm_registry,
+            tokenizer=tokenizer,
         )
 
         # OutputProcessor (converts EngineCoreOutputs --> RequestOutput).
@@ -218,3 +224,29 @@ class AsyncOmniLLM(AsyncLLM):
             client_index=client_index,
             engine_args=engine_args,
         )
+
+    async def sleep(self, level: int = 2, task_id: str | None = None) -> list[OmniACK]:
+        from vllm_omni.diffusion.data import OmniSleepTask
+        tid = task_id or str(uuid.uuid4())
+        logger.info(f"[AsyncOmniLLM] Engine Relay: Sleep Task {tid} (Level {level})")
+        results = await self.engine_core.collective_rpc_async(
+            "handle_sleep_task",
+            args=(OmniSleepTask(task_id=tid, level=level),)
+        )
+        return results if isinstance(results, list) else [results]
+
+    async def wake_up(self, tags: list[str] | None = None, task_id: str | None = None) -> list[OmniACK]:
+        from vllm_omni.diffusion.data import OmniWakeTask
+        tid = task_id or str(uuid.uuid4())
+        logger.info(f"[AsyncOmniLLM] Engine Relay: WakeUp Task {tid}")
+        results = await self.engine_core.collective_rpc_async(
+            "handle_wake_task",
+            args=(OmniWakeTask(task_id=tid, tags=tags),)
+        )
+        return results if isinstance(results, list) else [results]
+
+    async def handle_sleep_task(self, task: Any) -> list[OmniACK]:
+        return await self.sleep(level=getattr(task, "level", 2), task_id=getattr(task, "task_id", None))
+
+    async def handle_wake_up_task(self, task: Any) -> list[OmniACK]:
+        return await self.wake_up(tags=getattr(task, "tags", None), task_id=getattr(task, "task_id", None))

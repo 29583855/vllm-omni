@@ -37,9 +37,33 @@ logger = init_logger(__name__)
 class OmniGPUModelRunner(GPUModelRunner):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        
+        if self.model_config.model_stage == "code2wav":
+            self.vllm_config.cache_config.kv_cache_groups = []
+            self.vllm_config.cache_config.enable_prefix_caching = False
+
         self._omni_per_req_additional_information: dict[str, dict] | None = None
         self._omni_num_scheduled_tokens_np: np.ndarray | None = None
         self._omni_last_model_output: object | None = None
+    
+    def _get_slot_mappings(
+        self,
+        num_tokens_padded: int,
+        num_reqs_padded: int,
+        num_tokens_unpadded: int,
+        ubatch_slices: Any,
+    ) -> tuple[list[torch.Tensor], torch.Tensor]:
+        if not hasattr(self, "kv_cache_config") or not self.kv_cache_config.kv_cache_groups:
+            return [], torch.zeros(num_tokens_padded, dtype=torch.int64, device=self.device)
+        
+        # For cached stages (Stage-0/1), the standard v1 addressing path is used.
+        blk_table = self.input_batch.block_table[0]
+        slot_mappings = blk_table.slot_mapping.gpu[:num_tokens_padded]
+
+        slot_mappings_by_group = [
+            slot_mappings for _ in range(len(self.kv_cache_config.kv_cache_groups))
+        ]
+        return slot_mappings_by_group, slot_mappings
 
     def initialize_metadata_builders(self, kv_cache_config, kernel_block_sizes):
         """Override to fix scheduler_metadata buffer size for FA3 + CUDA graph.
@@ -459,6 +483,7 @@ class OmniGPUModelRunner(GPUModelRunner):
         create_mixed_batch: bool = False,
         remove_lora: bool = True,
         is_graph_capturing: bool = False,
+        **kwargs,
         num_active_loras: int = 0,
         activate_lora: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -626,9 +651,9 @@ class OmniGPUModelRunner(GPUModelRunner):
                 num_tokens=num_tokens_unpadded,
                 num_reqs=num_reqs_padded,
                 max_query_len=max_query_len,
+                slot_mappings=slot_mappings,
                 ubatch_slices=ubatch_slices_padded if pad_attn else ubatch_slices,
                 for_cudagraph_capture=is_graph_capturing,
-                slot_mappings=slot_mappings_by_group,
             )
 
         with self.maybe_dummy_run_with_lora(
@@ -698,7 +723,6 @@ class OmniGPUModelRunner(GPUModelRunner):
                     cudagraph_runtime_mode=cudagraph_runtime_mode,
                     batch_descriptor=batch_desc,
                     ubatch_slices=ubatch_slices_padded,
-                    slot_mapping=slot_mappings,
                 ),
             ):
                 if getattr(self.model, "talker", None) is not None and hasattr(self.model, "talker_mtp"):

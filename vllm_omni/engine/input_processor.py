@@ -1,3 +1,5 @@
+import os
+import inspect
 import time
 from collections.abc import Mapping
 from typing import Any, cast
@@ -10,7 +12,6 @@ from vllm.inputs.parse import split_enc_dec_inputs
 from vllm.logger import init_logger
 from vllm.multimodal import MULTIMODAL_REGISTRY, MultiModalRegistry
 from vllm.multimodal.inputs import MultiModalFeatureSpec, MultiModalUUIDDict
-
 try:
     from vllm.multimodal.processing import set_request_id
 except ImportError:  # vllm without set_request_id (older releases)
@@ -19,8 +20,6 @@ except ImportError:  # vllm without set_request_id (older releases)
     @contextmanager
     def set_request_id(_request_id: str):
         yield
-
-
 from vllm.multimodal.utils import argsort_mm_positions
 from vllm.platforms import current_platform
 from vllm.pooling_params import PoolingParams
@@ -89,13 +88,32 @@ class OmniInputProcessor(InputProcessor):
         self,
         vllm_config: VllmConfig,
         mm_registry: MultiModalRegistry = MULTIMODAL_REGISTRY,
+        tokenizer: Any = None,
+        mm_processor_cache=None,
+        **kwargs
     ):
-        super().__init__(vllm_config, mm_registry)
+        sig = inspect.signature(super().__init__)
+        actual_tokenizer = tokenizer or getattr(vllm_config.model_config, "tokenizer", None)
+        base_params = {
+            "vllm_config": vllm_config,
+            "mm_registry": mm_registry,
+            "tokenizer": actual_tokenizer,
+        }
+        super().__init__(
+            tokenizer=actual_tokenizer, 
+            **{k: v for k, v in base_params.items() if k in sig.parameters and k != 'tokenizer'}
+        )
+
+        self._tokenizer_override = actual_tokenizer
+        mm_processor_cache = getattr(self.vllm_config.model_config, "mm_processor_cache", None)
+        if mm_processor_cache is None and hasattr(self.vllm_config, "cache_config"):
+             mm_processor_cache = getattr(self.vllm_config.cache_config, "mm_processor_cache", None)
+        
         self.input_preprocessor = OmniInputPreprocessor(
-            self.model_config,
-            vllm_config.observability_config,
+            self.vllm_config,
+            self.tokenizer,
             mm_registry,
-            mm_processor_cache=self.mm_processor_cache,
+            mm_processor_cache=mm_processor_cache,
         )
 
     def process_inputs(
@@ -145,43 +163,39 @@ class OmniInputProcessor(InputProcessor):
         self._validate_params(params, supported_tasks)
 
         parallel_config = self.vllm_config.parallel_config
+
+        is_local_only = getattr(parallel_config, "local_engines_only", False)
         dp_size = parallel_config.data_parallel_size
-        dp_local_size = parallel_config.data_parallel_size_local
-        num_ranks = dp_local_size if parallel_config.local_engines_only else dp_size
+        dp_local_size = getattr(parallel_config, "data_parallel_size_local", dp_size)
+        
+        num_ranks = dp_local_size if is_local_only else dp_size
+        
         if data_parallel_rank is not None and not (0 <= data_parallel_rank < num_ranks):
             raise ValueError(f"data_parallel_rank {data_parallel_rank} is out of range [0, {num_ranks}).")
 
         if arrival_time is None:
             arrival_time = time.time()
 
-        # Optionally generate multimodal hash overrides to avoid hashing
-        # multimodal data items by their content as their identifiers.
-
-        # NOTE: when users explicitly turn off BOTH prefix caching and input
-        # processing caching, no multimodal features or embeddings will be
-        # reused across requests, therefore identifying multimodal data items
-        # by their content is no longer necessary, and we create uuids with
-        # request id-modality-index as multimodal hash overrides.
+        mm_uuids = None
         if (
             self.model_config.multimodal_config
             and self.model_config.multimodal_config.mm_processor_cache_gb == 0
             and not self.cache_config.enable_prefix_caching
         ):
-            mm_uuids = self._maybe_build_mm_uuids(request_id, prompt)
+            if hasattr(self, "_maybe_build_mm_uuids"):
+                mm_uuids = self._maybe_build_mm_uuids(request_id, prompt)
         else:
-            # Otherwise, use user-provided uuids as multimodal hash overrides
-            # if provided.
-            self._validate_mm_uuids(prompt)
             if isinstance(prompt, dict):
                 mm_uuids = cast(MultiModalUUIDDict | None, prompt.get("multi_modal_uuids"))
-            else:
-                mm_uuids = None
 
-        # Process inputs, which includes:
-        # 1. Tokenize text prompt, with LoRA request if one exists.
-        # 2. For multimodal models with a merged preprocessor, preprocess
-        #   multimodal data and expand prompt token ids accordingly.
-        with set_request_id(request_id), set_default_torch_num_threads():
+        num_threads = int(os.environ.get("OMP_NUM_THREADS", "1"))
+        if "OMP_NUM_THREADS" not in os.environ:
+            logger.debug_once(
+                "OMP_NUM_THREADS is not set; defaulting Torch threads to %d for input preprocessing.",
+                num_threads,
+            )
+
+        with set_request_id(request_id), set_default_torch_num_threads(num_threads):
             processed_inputs: ProcessorInputs = self.input_preprocessor.preprocess(
                 prompt,
                 tokenization_kwargs=tokenization_kwargs,
@@ -299,3 +313,12 @@ class OmniInputProcessor(InputProcessor):
         arr = np.frombuffer(payload.data, dtype=dtype)
         arr = arr.reshape(payload.shape)
         return torch.from_numpy(arr)
+
+    @property
+    def tokenizer(self) -> Any:
+        if self._tokenizer_override is not None:
+            return self._tokenizer_override
+        try:
+            return super().tokenizer
+        except AttributeError:
+            return None

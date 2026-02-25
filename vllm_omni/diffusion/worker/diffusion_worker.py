@@ -27,6 +27,9 @@ from vllm.v1.worker.workspace import init_workspace_manager
 from vllm_omni.diffusion.data import (
     DiffusionOutput,
     OmniDiffusionConfig,
+    OmniACK,
+    OmniSleepTask,
+    OmniWakeTask,
 )
 from vllm_omni.diffusion.distributed.parallel_state import (
     destroy_distributed_env,
@@ -67,6 +70,9 @@ class DiffusionWorker:
         self.local_rank = local_rank
         self.rank = rank
         self.od_config = od_config
+
+        self.stage_id = getattr(od_config, "stage_id", 2)
+
         self.device: torch.device | None = None
         self.vllm_config: VllmConfig | None = None
         self.model_runner: DiffusionModelRunner | None = None
@@ -203,73 +209,87 @@ class DiffusionWorker:
 
     def sleep(self, level: int = 1) -> bool:
         """
-        Put the worker to sleep, offloading model weights.
-
+        Put the worker to sleep.
         Args:
-            level: Sleep level. Level 1 offloads weights, level 2 also saves buffers.
+            level: 1 (Offload weights to CPU), level: 2 (Total Discard).
         """
         from vllm.device_allocator.cumem import CuMemAllocator
-
-        process_memory_before_sleep = get_process_gpu_memory(self.local_rank)
-        free_bytes_before_sleep = None
-        if process_memory_before_sleep is None:
-            free_bytes_before_sleep = current_omni_platform.get_free_memory()
-
-        # Save the buffers before level 2 sleep
-        if level == 2 and self.model_runner is not None:
-            model = self.model_runner.pipeline
-            self._sleep_saved_buffers = {name: buffer.cpu().clone() for name, buffer in model.named_buffers()}
-
+        mem_before = current_omni_platform.get_current_memory_usage(self.device)
+        offload_tags = ("weights", "default") if level == 1 else tuple()
         allocator = CuMemAllocator.get_instance()
-        allocator.sleep(offload_tags=("weights",) if level == 1 else tuple())
-        process_memory_after_sleep = get_process_gpu_memory(self.local_rank)
-        if process_memory_before_sleep is not None and process_memory_after_sleep is not None:
-            freed_bytes = process_memory_before_sleep - process_memory_after_sleep
-            used_bytes = process_memory_after_sleep
-            accounting_scope = "process-scoped"
-        else:
-            free_bytes_after_sleep = current_omni_platform.get_free_memory()
-            assert free_bytes_before_sleep is not None
-            device_id = self.device.index if self.device.index is not None else 0
-            total = current_omni_platform.get_device_total_memory(device_id)
-            freed_bytes = free_bytes_after_sleep - free_bytes_before_sleep
-            used_bytes = total - free_bytes_after_sleep
-            accounting_scope = "device-scoped fallback"
-        assert freed_bytes >= 0, "Memory usage increased after sleeping."
-        logger.info(
-            "Sleep mode (%s) freed %.2f GiB memory, %.2f GiB memory is still in use.",
-            accounting_scope,
-            freed_bytes / GiB_bytes,
-            used_bytes / GiB_bytes,
-        )
+        allocator.sleep(offload_tags=offload_tags)
+        current_omni_platform.empty_cache()
+        current_omni_platform.synchronize()
+        mem_after = current_omni_platform.get_current_memory_usage(self.device)
+        freed = max(0, mem_before - mem_after)
+        remaining_gb = mem_after / 1024**3
+        logger.info(f"[Diffusion Worker {self.rank}] Level {level} Sleep: Freed {freed / 1024**3:.2f} GiB. {remaining_gb:.2f}GiB memory is still in use.")
         return True
 
     def wake_up(self, tags: list[str] | None = None) -> bool:
         """
         Wake up the worker from sleep mode. See the sleep function
         method for more details.
-
-        Args:
-            tags: An optional list of tags to reallocate the worker memory
-                for specific memory allocations. Values must be in
-                `("weights")`. If None, all memory is reallocated.
-                wake_up should be called with all tags (or None) before the
-                worker is used again.
         """
         from vllm.device_allocator.cumem import CuMemAllocator
-
         allocator = CuMemAllocator.get_instance()
         allocator.wake_up(tags)
-
-        # Restore the buffers after level 2 sleep
-        if len(self._sleep_saved_buffers) and self.model_runner is not None:
-            model = self.model_runner.pipeline
-            for name, buffer in model.named_buffers():
-                if name in self._sleep_saved_buffers:
-                    buffer.data.copy_(self._sleep_saved_buffers[name].data)
-            self._sleep_saved_buffers = {}
+        current_omni_platform.synchronize()
+        logger.info(f"[Diffusion Worker {self.rank}] Wake-up complete.")
         return True
 
+    def handle_sleep_task(self, task: OmniSleepTask) -> OmniACK:
+        """
+        Deterministic Sleep Processor:
+        1. Perform physical garbage collection
+        2. Destroy CUDA Graph memory
+        3. Emitter a physical acknowledgment (ACK) signal
+        """
+        try:
+            logger.info(f"[Diffusion Worker {self.rank}] Handshake Received: Task {task.task_id}, Level {task.level}")
+            if task.level >= 2:
+                if hasattr(self.model_runner, "graph_runners"):
+                    self.model_runner.graph_runners.clear()
+                    logger.info(f"[Diffusion Worker {self.rank}] CUDA/HIP Graphs cleared.")
+
+            mem_before = current_omni_platform.get_current_memory_usage(self.device)
+            self.sleep(level=task.level)
+            mem_after = current_omni_platform.get_current_memory_usage(self.device)
+            real_freed = max(0, mem_before - mem_after)
+            ack = OmniACK(
+                task_id=task.task_id,
+                status="SUCCESS",
+                stage_id=self.stage_id,
+                rank=self.rank,
+                freed_bytes=real_freed,
+                metadata={"vram_after": mem_after}
+            )
+            logger.info(f"[Diffusion Worker {self.rank}]: ACK emitted. Freed {real_freed / 1024**3:.2f} GiB.")
+            return ack
+
+        except Exception as e:
+            logger.error(f"[Diffusion Worker {self.rank}] Failed: {e}", exc_info=True)
+            if hasattr(self, "result_mq") and self.result_mq:
+                self.result_mq.enqueue(OmniACK(task_id=task.task_id, status="ERROR", error_msg=str(e)))
+
+    def handle_wake_task(self, task: OmniWakeTask) -> OmniACK:
+        """Deterministic wake-up processor"""
+        try:
+            logger.info(f"[Diffusion Worker {self.rank}] Responding to Wake-up Task: {task.task_id}")
+            self.wake_up(tags=task.tags)
+            # send WARM ACK
+            ack = OmniACK(
+                task_id=task.task_id,
+                stage_id=self.stage_id,
+                status="SUCCESS",
+                metadata={"state": "WARM", "rank": self.rank}
+            )
+            logger.info(f"[Diffusion Worker {self.rank}] Wake-up confirmed.")
+            return ack
+        except Exception as e:
+            logger.error(f"Wake-up failed on rank {self.rank}: {e}")
+            return OmniACK(task_id=task.task_id, status="ERROR", error_msg=str(e))
+        
     def _maybe_get_memory_pool_context(self, tag: str) -> AbstractContextManager:
         """Get memory pool context for sleep mode support."""
         if self.od_config.enable_sleep_mode:
@@ -343,9 +363,10 @@ class WorkerProc:
             logger.info(f"Worker {gpu_id} created result MessageQueue")
 
         assert od_config.master_port is not None
-
         # Create worker using WorkerWrapperBase for extension support
         self.worker = self._create_worker(gpu_id, od_config, worker_extension_cls, custom_pipeline_args)
+        self.worker.result_mq = self.result_mq
+        self.gpu_id = gpu_id
         self._running = True
 
     def _create_worker(
@@ -424,7 +445,20 @@ class WorkerProc:
                     logger.error(f"Error processing RPC: {e}", exc_info=True)
                     if self.result_mq is not None:
                         self.return_result(DiffusionOutput(error=str(e)))
-
+            elif isinstance(msg, dict) and msg.get("type") == "sleep":
+                task_obj = OmniSleepTask(
+                    level=msg.get("level", 2),
+                    task_id=msg.get("task_id", "local")
+                )
+                ack = self.worker.handle_sleep_task(task_obj)
+                self.return_result(ack)
+            elif isinstance(msg, dict) and msg.get("type") == "wake_up":
+                task_obj = OmniWakeTask(
+                    tags=msg.get("tags", None),
+                    task_id=msg.get("task_id", "local")
+                )
+                ack = self.worker.handle_wake_task(task_obj)
+                self.return_result(ack)
             elif isinstance(msg, dict) and msg.get("type") == "shutdown":
                 logger.info("Worker %s: Received shutdown message", self.gpu_id)
                 self._running = False

@@ -257,6 +257,11 @@ class OmniBase:
 
         stage_configs_path = kwargs.get("stage_configs_path", None)
 
+        user_stages = kwargs.get("stages", None)
+
+        if user_stages is not None:
+            self.stage_configs = OmegaConf.create(user_stages)
+            self.config_path = None
         # Load stage configurations from YAML
         config_path, stage_configs = load_and_resolve_stage_configs(
             model,
