@@ -63,6 +63,12 @@ _OMNI_MODELS = {
         "qwen3_tts_code2wav",
         "Qwen3TTSCode2Wav",
     ),
+    # MOSS-TTS delay-pattern model
+    "MossTTSDelayModel": (
+        "moss_tts",
+        "moss_tts",
+        "MossTTSModelForGeneration",
+    ),
 }
 
 
