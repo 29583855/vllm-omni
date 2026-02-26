@@ -105,6 +105,11 @@ _DIFFUSION_MODELS = {
         "pipeline_flux",
         "FluxPipeline",
     ),
+    "SkyReelsV3R2VPipeline": (
+        "skyreels_v3",
+        "pipeline_skyreels_v3_r2v",
+        "SkyReelsV3R2VPipeline",
+    ),
 }
 
 
@@ -289,6 +294,7 @@ _DIFFUSION_POST_PROCESS_FUNCS = {
     "Flux2KleinPipeline": "get_flux2_klein_post_process_func",
     "NextStep11Pipeline": "get_nextstep11_post_process_func",
     "FluxPipeline": "get_flux_post_process_func",
+    "SkyReelsV3R2VPipeline": "get_skyreels_v3_r2v_post_process_func",
 }
 
 _DIFFUSION_PRE_PROCESS_FUNCS = {
@@ -302,6 +308,7 @@ _DIFFUSION_PRE_PROCESS_FUNCS = {
     "QwenImageLayeredPipeline": "get_qwen_image_layered_pre_process_func",
     "WanPipeline": "get_wan22_pre_process_func",
     "WanImageToVideoPipeline": "get_wan22_i2v_pre_process_func",
+    "SkyReelsV3R2VPipeline": "get_skyreels_v3_r2v_pre_process_func",
 }
 
 
