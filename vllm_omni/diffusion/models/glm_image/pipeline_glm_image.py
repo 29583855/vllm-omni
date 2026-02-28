@@ -439,6 +439,7 @@ class GlmImagePipeline(nn.Module):
         width: int,
         image: list[PIL.Image.Image] | None = None,
         factor: int = 32,
+        generator: torch.Generator | None = None,
     ) -> tuple[torch.Tensor, list[torch.Tensor] | None]:
         """
         Generate prior tokens using the AR model.
@@ -509,6 +510,13 @@ class GlmImagePipeline(nn.Module):
                 token_ids_upsampled = self._upsample_token_ids(token_ids, grid_h, grid_w)
                 prior_token_image_ids.append(token_ids_upsampled)
 
+        # Seed the AR model's sampling for reproducibility
+        # (transformers generate() doesn't accept a generator parameter)
+        if generator is not None:
+            seed = generator.initial_seed()
+            torch.manual_seed(seed)
+            if self.device.type == "cuda":
+                torch.cuda.manual_seed(seed)
         # Generate with AR model
         outputs = self.vision_language_encoder.generate(
             **inputs,
@@ -917,6 +925,7 @@ class GlmImagePipeline(nn.Module):
                 image=condition_images,
                 height=height,
                 width=width,
+                generator=generator,
             )
             logger.info("AR stage: %.2fs", time.perf_counter() - ar_start)
 
