@@ -561,8 +561,6 @@ class GlmImageTransformer2DModel(CachedTransformer):
     ):
         super().__init__()
 
-        self.do_true_cfg = True
-
         patch_size = od_config.tf_model_config.patch_size
         in_channels = od_config.tf_model_config.in_channels
         out_channels = od_config.tf_model_config.out_channels
