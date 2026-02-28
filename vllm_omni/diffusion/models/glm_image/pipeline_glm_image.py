@@ -16,7 +16,6 @@ import json
 import logging
 import os
 import re
-import time
 from collections.abc import Iterable
 from typing import cast
 
@@ -894,9 +893,9 @@ class GlmImagePipeline(nn.Module):
         batch_size = 1
         do_classifier_free_guidance = guidance_scale > 1.0
 
-        # Set seed if provided
-        generator = None
-        if req.sampling_params.seed is not None:
+        # Use runner-provided generator if available, otherwise create from seed
+        generator = req.sampling_params.generator
+        if generator is None and req.sampling_params.seed is not None:
             generator = torch.Generator(device=self.device).manual_seed(req.sampling_params.seed)
 
         # 1. Get prior tokens - either from external source (multistage) or generate internally
@@ -919,7 +918,6 @@ class GlmImagePipeline(nn.Module):
         else:
             # Single-stage mode: generate prior tokens with internal AR model
             logger.info("Generating prior tokens with AR model...")
-            ar_start = time.perf_counter()
             prior_token_id, prior_token_image_ids = self.generate_prior_tokens(
                 prompt=prompt,
                 image=condition_images,
@@ -927,7 +925,6 @@ class GlmImagePipeline(nn.Module):
                 width=width,
                 generator=generator,
             )
-            logger.info("AR stage: %.2fs", time.perf_counter() - ar_start)
 
         # 2. Encode prompt for glyph embeddings
         logger.info("Encoding prompt...")
@@ -987,7 +984,6 @@ class GlmImagePipeline(nn.Module):
 
         # 7. Denoising loop with CFG-parallel support
         logger.info(f"Starting denoising loop with {num_inference_steps} steps...")
-        dit_start = time.perf_counter()
         latents = self.diffuse(
             latents=latents,
             prior_token_id=prior_token_id,
@@ -1000,7 +996,6 @@ class GlmImagePipeline(nn.Module):
             do_classifier_free_guidance=do_classifier_free_guidance,
             kv_caches=kv_caches,
         )
-        logger.info("DiT stage: %.2fs", time.perf_counter() - dit_start)
 
         # 8. VAE decode
         logger.info("Decoding latents with VAE...")
