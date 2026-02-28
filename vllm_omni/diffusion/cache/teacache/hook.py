@@ -229,12 +229,18 @@ class TeaCacheHook(ModelHook):
 
         # Decision: below threshold = cache, above = compute
         if state.accumulated_rel_l1_distance < self.config.rel_l1_thresh:
-            logger.info(
-                f"[{state.cnt}] TeaCache: SKIPPING (Cache Hit!) - Dist: {state.accumulated_rel_l1_distance:.4f}"
+            logger.debug(
+                "[%d] TeaCache: SKIPPING (Cache Hit!) - Dist: %.4f",
+                state.cnt,
+                state.accumulated_rel_l1_distance,
             )
             return False  # Use cache
         else:
-            logger.info(f"[{state.cnt}] TeaCache: COMPUTING - Dist: {state.accumulated_rel_l1_distance:.4f}")
+            logger.debug(
+                "[%d] TeaCache: COMPUTING - Dist: %.4f",
+                state.cnt,
+                state.accumulated_rel_l1_distance,
+            )
             state.accumulated_rel_l1_distance = 0.0  # Reset accumulator
             return True  # Compute
 

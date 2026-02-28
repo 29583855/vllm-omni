@@ -9,6 +9,7 @@ import numpy as np
 import torch
 from huggingface_hub import hf_hub_download
 from vllm.config import LoadConfig
+from vllm.logger import init_logger
 
 from vllm_omni.diffusion.cache.teacache.extractors import get_extractor
 from vllm_omni.diffusion.data import OmniDiffusionConfig
@@ -16,6 +17,8 @@ from vllm_omni.diffusion.hooks import HookRegistry, ModelHook
 from vllm_omni.diffusion.model_loader.diffusers_loader import DiffusersPipelineLoader
 from vllm_omni.diffusion.models.bagel.pipeline_bagel import BagelPipeline
 from vllm_omni.diffusion.models.glm_image.pipeline_glm_image import GlmImagePipeline
+
+logger = init_logger(__name__)
 
 
 class DataCollectionHook(ModelHook):
@@ -156,30 +159,6 @@ def calculate_relative_l1(tensor_current: np.ndarray, tensor_next: np.ndarray) -
     return diff / norm
 
 
-def estimate_teacache_coefficients(
-    collected_data: list[list[tuple[np.ndarray, np.ndarray]]], poly_order: int = 4
-) -> list[float]:
-    """Estimate polynomial coefficients for TeaCache using np.polyfit."""
-    input_diffs, output_diffs = [], []
-
-    for sample in collected_data:
-        for t in range(len(sample) - 1):
-            feat_in_curr, feat_out_curr = sample[t]
-            feat_in_next, feat_out_next = sample[t + 1]
-            input_diffs.append(calculate_relative_l1(feat_in_curr, feat_in_next))
-            output_diffs.append(calculate_relative_l1(feat_out_curr, feat_out_next))
-
-    x = np.array(input_diffs, dtype=np.float64)
-    y = np.array(output_diffs, dtype=np.float64)
-
-    print("Data statistics:")
-    print(f"  Count: {len(x)}")
-    print(f"  Input Diffs (x): min={x.min():.4e}, max={x.max():.4e}, mean={x.mean():.4e}")
-    print(f"  Output Diffs (y): min={y.min():.4e}, max={y.max():.4e}, mean={y.mean():.4e}")
-
-    return np.polyfit(x, y, poly_order).tolist()
-
-
 class TeaCacheCoefficientEstimator:
     """Model-agnostic helper class to collect data and estimate TeaCache coefficients."""
 
@@ -190,7 +169,7 @@ class TeaCacheCoefficientEstimator:
         device: str = "cuda",
         dtype: torch.dtype = torch.bfloat16,
     ):
-        # Add validation here ⬇️
+        # Add validation here
         if model_type not in _MODEL_ADAPTERS:
             available_types = list(_MODEL_ADAPTERS.keys())
             raise ValueError(
@@ -252,9 +231,15 @@ class TeaCacheCoefficientEstimator:
         x = np.array(self.input_diffs, dtype=np.float64)
         y = np.array(self.output_diffs, dtype=np.float64)
 
-        print("Data statistics:")
-        print(f"  Count: {len(x)}")
-        print(f"  Input Diffs (x): min={x.min():.4e}, max={x.max():.4e}, mean={x.mean():.4e}")
-        print(f"  Output Diffs (y): min={y.min():.4e}, max={y.max():.4e}, mean={y.mean():.4e}")
+        logger.info(
+            "TeaCache data statistics: count=%d, x=[min=%.4e, max=%.4e, mean=%.4e], y=[min=%.4e, max=%.4e, mean=%.4e]",
+            len(x),
+            x.min(),
+            x.max(),
+            x.mean(),
+            y.min(),
+            y.max(),
+            y.mean(),
+        )
 
         return np.polyfit(x, y, poly_order).tolist()
