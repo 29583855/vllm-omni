@@ -728,9 +728,8 @@ class GlmImagePipeline(nn.Module):
         batch_size = 1
         do_classifier_free_guidance = guidance_scale > 1.0
 
-        # Use runner-provided generator if available, otherwise create from seed
-        generator = req.sampling_params.generator
-        if generator is None and req.sampling_params.seed is not None:
+        generator = None
+        if req.sampling_params.seed is not None:
             generator = torch.Generator(device=self.device).manual_seed(req.sampling_params.seed)
 
         # 1. Get prior tokens - either from external source (multistage) or generate internally

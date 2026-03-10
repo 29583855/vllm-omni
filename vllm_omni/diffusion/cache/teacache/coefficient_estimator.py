@@ -38,7 +38,7 @@ class DataCollectionHook(ModelHook):
 
     def new_forward(self, module: torch.nn.Module, *args: Any, **kwargs: Any) -> Any:
         ctx = self.extractor_fn(module, *args, **kwargs)
-        # Cast to float32 before .numpy() — bfloat16 is not supported by numpy
+        # Cast to float32 before .numpy() as bfloat16 is not supported by numpy
         modulated_input_cpu = ctx.modulated_input.detach().cpu().float().numpy()
 
         outputs = ctx.run_transformer_blocks()
@@ -106,14 +106,11 @@ class GlmImageAdapter:
         loader = DiffusersPipelineLoader(LoadConfig())
         loader.load_weights(pipeline)
 
-        # GLM-Image bundles a large AR model alongside the DiT.
-        # Moving the full pipeline to GPU at once exceeds 80GB.
-        # For TeaCache coefficient estimation we only need the DiT transformer,
-        # so we move submodels selectively and offload the rest to CP
+        # Move only the modules present on this diffusion pipeline.
+        # This avoids using pipeline-wide .to(...) for coefficient estimation.
         pipeline.transformer.to(device, dtype=dtype)
         pipeline.vae.to(device, dtype=dtype)
         pipeline.text_encoder.to(device, dtype=dtype)
-        # pipeline.model (the AR model) stays on CPU — it's not needed here
 
         return pipeline
 
@@ -159,6 +156,36 @@ def calculate_relative_l1(tensor_current: np.ndarray, tensor_next: np.ndarray) -
     return diff / norm
 
 
+def estimate_teacache_coefficients(
+    collected_data: list[list[tuple[np.ndarray, np.ndarray]]], poly_order: int = 4
+) -> list[float]:
+    """Estimate polynomial coefficients for TeaCache using np.polyfit."""
+    input_diffs, output_diffs = [], []
+
+    for sample in collected_data:
+        for t in range(len(sample) - 1):
+            feat_in_curr, feat_out_curr = sample[t]
+            feat_in_next, feat_out_next = sample[t + 1]
+            input_diffs.append(calculate_relative_l1(feat_in_curr, feat_in_next))
+            output_diffs.append(calculate_relative_l1(feat_out_curr, feat_out_next))
+
+    x = np.array(input_diffs, dtype=np.float64)
+    y = np.array(output_diffs, dtype=np.float64)
+
+    logger.info(
+        "TeaCache data statistics: count=%d, x=[min=%.4e, max=%.4e, mean=%.4e], y=[min=%.4e, max=%.4e, mean=%.4e]",
+        len(x),
+        x.min(),
+        x.max(),
+        x.mean(),
+        y.min(),
+        y.max(),
+        y.mean(),
+    )
+
+    return np.polyfit(x, y, poly_order).tolist()
+
+
 class TeaCacheCoefficientEstimator:
     """Model-agnostic helper class to collect data and estimate TeaCache coefficients."""
 
@@ -182,9 +209,7 @@ class TeaCacheCoefficientEstimator:
         self.pipeline = adapter.load_pipeline(model_path, device, dtype)
         self.transformer, self.transformer_type = adapter.get_transformer(self.pipeline)
         self.hook = DataCollectionHook(self.transformer_type)
-        # Store only scalar diffs instead of raw numpy arrays to keep RAM flat
-        self.input_diffs: list[float] = []
-        self.output_diffs: list[float] = []
+        self.collected_data: list[list[tuple[np.ndarray, np.ndarray]]] = []
         adapter.install_hook(self.transformer, self.hook)
 
     def collect_from_prompt(self, prompt: str, **generate_kwargs):
@@ -201,15 +226,8 @@ class TeaCacheCoefficientEstimator:
         )
         self.pipeline.forward(req)
         trajectory = self.hook.stop_collection()
-
-        # Compute diffs immediately and discard raw arrays — keeps RAM flat
         if trajectory:
-            for t in range(len(trajectory) - 1):
-                feat_in_curr, feat_out_curr = trajectory[t]
-                feat_in_next, feat_out_next = trajectory[t + 1]
-                self.input_diffs.append(calculate_relative_l1(feat_in_curr, feat_in_next))
-                self.output_diffs.append(calculate_relative_l1(feat_out_curr, feat_out_next))
-            del trajectory  # explicitly free the raw arrays
+            self.collected_data.append(trajectory)
 
     def estimate(self, poly_order: int = 4) -> list[float]:
         """Estimate polynomial coefficients from collected data.
@@ -223,23 +241,9 @@ class TeaCacheCoefficientEstimator:
         Raises:
             RuntimeError: If no data has been collected
         """
-        if not self.input_diffs:
+        if not self.collected_data:
             raise RuntimeError(
                 "No data collected for coefficient estimation. "
                 "Call collect_from_prompt() at least once before calling estimate()."
             )
-        x = np.array(self.input_diffs, dtype=np.float64)
-        y = np.array(self.output_diffs, dtype=np.float64)
-
-        logger.info(
-            "TeaCache data statistics: count=%d, x=[min=%.4e, max=%.4e, mean=%.4e], y=[min=%.4e, max=%.4e, mean=%.4e]",
-            len(x),
-            x.min(),
-            x.max(),
-            x.mean(),
-            y.min(),
-            y.max(),
-            y.mean(),
-        )
-
-        return np.polyfit(x, y, poly_order).tolist()
+        return estimate_teacache_coefficients(self.collected_data, poly_order)
