@@ -493,7 +493,7 @@ class TraceDataset(BaseDataset):
             single = row.get("image_path")
             image_paths = [single] if single else None
 
-        if not image_paths and self.args.task in ["i2v", "i2i"]:
+        if not image_paths and self.args.task in ["i2v", "i2i", "ti2v"]:
             raise ValueError(
                 f"Task {self.args.task} requires image input, but no image_path or image_paths found in trace row."
             )
@@ -989,8 +989,8 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    if args.backend == "openai" and args.task in ["t2v", "i2v", "ti2v"]:
+    if args.backend == "openai" and args.task != "t2i":
         raise ValueError(
-            f"Backend 'openai' does not support task '{args.task}'.Use '--backend vllm-omni' for video tasks."
+            f"Backend 'openai' does not support task '{args.task}'. Use '--backend vllm-omni' for video tasks."
         )
     asyncio.run(benchmark(args))
