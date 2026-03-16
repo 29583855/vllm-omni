@@ -250,6 +250,17 @@ class DiffusersPipelineLoader:
             allow_patterns_overrides=None,
         )
 
+    def _init_from_load_format(self, load_format: str, custom_pipeline_name: str | None) -> nn.Module:
+        """Initialize the model from a specified load format."""
+        if load_format == "default":
+            return initialize_model(self.od_config)
+        elif load_format == "custom_pipeline":
+            if custom_pipeline_name is None:
+                raise ValueError("Cannot use format custom_pipeline without a pipeline name!")
+            model_cls = resolve_obj_by_qualname(custom_pipeline_name)
+            return model_cls(od_config=self.od_config)
+        raise ValueError(f"Unrecognized load format {load_format}")
+
     def load_model(
         self,
         load_device: str,
@@ -436,15 +447,6 @@ class DiffusersPipelineLoader:
         if weights_not_loaded:
             raise ValueError(f"Following weights were not initialized from checkpoint: {weights_not_loaded}")
         return loaded
-
-    def _init_from_load_format(self, load_format: str, custom_pipeline_name: str | None) -> nn.Module:
-        """Initialize the model from a specified load format."""
-        if load_format == "default":
-            return initialize_model(self.od_config)
-        elif load_format == "custom_pipeline":
-            model_cls = resolve_obj_by_qualname(custom_pipeline_name)
-            return model_cls(od_config=self.od_config)
-        raise ValueError(f"Unrecognized load format {load_format}")
 
     def _load_model_with_hsdp(
         self,
