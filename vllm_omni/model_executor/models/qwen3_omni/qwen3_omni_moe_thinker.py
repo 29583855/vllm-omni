@@ -23,6 +23,7 @@
 """Inference-only Qwen3-Omni-Moe model (thinker part)."""
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Any, Literal, cast
 
@@ -101,6 +102,7 @@ from vllm.transformers_utils.processor import cached_processor_from_config
 from vllm_omni.model_executor.models.qwen2_5_omni.qwen2_5_omni_thinker import (
     Qwen2_5OmniConditionalGenerationMixin,
 )
+from vllm_omni.quantization.component_config import ComponentQuantizationConfig
 
 try:
     import flash_attn
@@ -834,6 +836,31 @@ class Qwen3OmniMoeThinkerForConditionalGeneration(
         self.multimodal_config = multimodal_config
         self.quant_config = quant_config
 
+        # For pre-quantized checkpoints (e.g. modelopt FP8), the quant config
+        # applies to the language model only — audio_tower and visual remain
+        # unquantized.  Auto-scope flat quant configs to language_model.
+        if quant_config is not None and not isinstance(quant_config, ComponentQuantizationConfig):
+            quant_config = ComponentQuantizationConfig(
+                component_configs={"language_model": quant_config},
+                default_config=None,
+            )
+            vllm_config = replace(vllm_config, quant_config=quant_config)
+            logger.debug(
+                "Auto-scoped %s quant to language_model only",
+                quant_config.resolve("language_model").get_name(),
+            )
+
+        visual_quant_config = None
+        language_quant_config = quant_config
+        if isinstance(quant_config, ComponentQuantizationConfig):
+            visual_quant_config = quant_config.resolve("visual")
+            language_quant_config = quant_config.resolve("language_model")
+            logger.debug(
+                "Per-component quant: visual=%s, language_model=%s",
+                visual_quant_config.get_name() if visual_quant_config else None,
+                language_quant_config.get_name() if language_quant_config else None,
+            )
+
         with self._mark_tower_model(vllm_config, "audio"):
             self.audio_tower = Qwen3OmniMoeAudioEncoder(
                 thinker_config.audio_config,
@@ -851,7 +878,7 @@ class Qwen3OmniMoeThinkerForConditionalGeneration(
             self.visual = Qwen3Omni_VisionTransformer(
                 vision_config=thinker_config.vision_config,
                 norm_eps=getattr(thinker_config.text_config, "rms_norm_eps", 1e-6),
-                quant_config=quant_config,
+                quant_config=visual_quant_config,
                 prefix=maybe_prefix(prefix, "visual"),
             )
 
@@ -866,11 +893,14 @@ class Qwen3OmniMoeThinkerForConditionalGeneration(
                 ]
 
         with self._mark_language_model(vllm_config):
+            lm_vllm_config = vllm_config.with_hf_config(
+                thinker_config.text_config,
+                architectures=["Qwen3MoeForCausalLM"],
+            )
+            if language_quant_config is not quant_config:
+                lm_vllm_config = replace(lm_vllm_config, quant_config=language_quant_config)
             self.language_model = Qwen3MoeLLMForCausalLM(
-                vllm_config=vllm_config.with_hf_config(
-                    thinker_config.text_config,
-                    architectures=["Qwen3MoeForCausalLM"],
-                ),
+                vllm_config=lm_vllm_config,
                 prefix=maybe_prefix(prefix, "language_model"),
             )
 
