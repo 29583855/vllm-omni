@@ -38,7 +38,13 @@ from vllm_omni.distributed.ray_utils.utils import (
 )
 from vllm_omni.entrypoints.cfg_companion_tracker import CfgCompanionTracker
 from vllm_omni.entrypoints.omni_stage import OmniStage
-from vllm_omni.entrypoints.stage_utils import SHUTDOWN_TASK, OmniStageTaskType
+from vllm_omni.entrypoints.stage_utils import (
+    SHUTDOWN_TASK,
+    OmniStageTaskGenerate,
+    OmniStageTaskProfilerStart,
+    OmniStageTaskProfilerStop,
+    OmniStageTaskType,
+)
 from vllm_omni.entrypoints.stage_utils import maybe_load_from_ipc as _load
 from vllm_omni.entrypoints.utils import (
     filter_dataclass_kwargs,
@@ -736,7 +742,7 @@ class OmniBase:
                     )
                     continue
                 try:
-                    self.stage_list[stage_id].submit({"type": OmniStageTaskType.PROFILER_START})
+                    self.stage_list[stage_id].submit(OmniStageTaskProfilerStart(type=OmniStageTaskType.PROFILER_START))
                     logger.info("[%s] Sent start_profile to stage-%s", self._name, stage_id)
                 except Exception as e:
                     logger.warning(
@@ -810,7 +816,7 @@ class OmniBase:
                         self._name,
                         stage_id,
                     )
-                    stage.submit({"type": OmniStageTaskType.PROFILER_STOP})
+                    stage.submit(OmniStageTaskProfilerStop(type=OmniStageTaskType.PROFILER_STOP))
 
         # Final debug output
         logger.info(
@@ -1166,11 +1172,11 @@ class Omni(OmniBase):
 
         for req_id, prompt in request_id_to_prompt.items():
             sp0 = sampling_params_list[0]  # type: ignore[index]
-            task = {
-                "request_id": req_id,
-                "engine_inputs": prompt,
-                "sampling_params": sp0,
-            }
+            task = OmniStageTaskGenerate(
+                request_id=req_id,
+                engine_inputs=prompt,
+                sampling_params=sp0,
+            )
             self.stage_list[0].submit(task)
             _req_start_ts[req_id] = time.time()
             logger.debug(f"[{self._name}] Enqueued request {req_id} to stage-0")

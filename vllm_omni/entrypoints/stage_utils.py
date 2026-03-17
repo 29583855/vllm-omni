@@ -5,9 +5,15 @@ import importlib
 import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from multiprocessing import shared_memory as _shm
-from typing import Any
+from typing import Any, Literal, TypedDict
+
+try:
+    from typing import NotRequired
+except ImportError:
+    # Python < 3.11: use typing_extensions
+    from typing_extensions import NotRequired
 
 from vllm_omni.config.yaml_util import to_dict as _omega_to_dict
 
@@ -39,7 +45,40 @@ class OmniStageTaskType(enum.Enum):
     COLLECTIVE_RPC = "collective_rpc"
 
 
-SHUTDOWN_TASK = {"type": OmniStageTaskType.SHUTDOWN}
+class OmniStageTaskGenerate(TypedDict):
+    type: NotRequired[Literal[OmniStageTaskType.GENERATE]]
+    request_id: str
+    sampling_params: NotRequired[Any]
+
+    # seed task
+    engine_inputs: NotRequired[Any]
+
+    # connector notification
+    from_connector: NotRequired[bool]
+    from_stage: NotRequired[str]
+    to_stage: NotRequired[str]
+    sent_ts: NotRequired[float]
+    connector_metadata: NotRequired[Any]
+
+
+class OmniStageTaskAbort(TypedDict):
+    type: Literal[OmniStageTaskType.ABORT]
+    request_id: str | Iterable[str]
+
+
+class OmniStageTaskShutdown(TypedDict):
+    type: Literal[OmniStageTaskType.SHUTDOWN]
+
+
+class OmniStageTaskProfilerStart(TypedDict):
+    type: Literal[OmniStageTaskType.PROFILER_START]
+
+
+class OmniStageTaskProfilerStop(TypedDict):
+    type: Literal[OmniStageTaskType.PROFILER_STOP]
+
+
+SHUTDOWN_TASK = OmniStageTaskShutdown(type=OmniStageTaskType.SHUTDOWN)
 
 
 def is_profiler_task(task_type: OmniStageTaskType) -> bool:

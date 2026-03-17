@@ -24,7 +24,12 @@ from vllm_omni.entrypoints.cfg_companion_tracker import CfgCompanionTracker
 from vllm_omni.entrypoints.client_request_state import ClientRequestState
 from vllm_omni.entrypoints.omni import OmniBase
 from vllm_omni.entrypoints.omni_stage import OmniStage
-from vllm_omni.entrypoints.stage_utils import SHUTDOWN_TASK, OmniStageTaskType
+from vllm_omni.entrypoints.stage_utils import (
+    SHUTDOWN_TASK,
+    OmniStageTaskAbort,
+    OmniStageTaskGenerate,
+    OmniStageTaskType,
+)
 from vllm_omni.entrypoints.stage_utils import maybe_load_from_ipc as _load
 from vllm_omni.entrypoints.utils import (
     get_final_stage_id_for_e2e,
@@ -408,11 +413,11 @@ class AsyncOmni(OmniBase):
             expanded_companions = cfg.expand_prompts({request_id: prompt})
 
             sp0: SamplingParams = sampling_params_list[0]  # type: ignore[index]
-            task = {
-                "request_id": request_id,
-                "engine_inputs": prompt,
-                "sampling_params": sp0,
-            }
+            task = OmniStageTaskGenerate(
+                request_id=request_id,
+                engine_inputs=prompt,
+                sampling_params=sp0,
+            )
             self.stage_list[0].submit(task)
 
             # Submit CFG companion requests to stage-0
@@ -617,11 +622,11 @@ class AsyncOmni(OmniBase):
                     if engine_input.get("type") == "multimodal":
                         engine_input["type"] = "token"
                     for i in range(1, len(self.stage_list)):
-                        task = {
-                            "request_id": request_id,
-                            "engine_inputs": engine_input,
-                            "sampling_params": sampling_params_list[i],
-                        }
+                        task = OmniStageTaskGenerate(
+                            request_id=request_id,
+                            engine_inputs=engine_input,
+                            sampling_params=sampling_params_list[i],
+                        )
                         self.stage_list[i].submit(task)
                         metrics.stage_first_ts[i] = time.time()
                 all_stages_finished[stage_id] = finished
@@ -901,7 +906,10 @@ class AsyncOmni(OmniBase):
             if self._inline_engine is not None:
                 self._inline_engine.engine.abort(request_id)
             return None
-        abort_task = {"type": OmniStageTaskType.ABORT, "request_id": request_id}
+        abort_task = OmniStageTaskAbort(
+            type=OmniStageTaskType.ABORT,
+            request_id=request_id,
+        )
         for stage in self.stage_list:
             stage.submit(abort_task)
         return None
