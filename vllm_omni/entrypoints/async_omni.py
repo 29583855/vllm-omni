@@ -158,6 +158,7 @@ class AsyncOmni(OmniBase):
         # TODO: here is different from the Omni class. We should merge the two in the future.
         cache_backend = kwargs.get("cache_backend", "none")
         cache_config = self._normalize_cache_config(cache_backend, kwargs.get("cache_config", None))
+        quantization_config = self._normalize_quantization_config(kwargs.get("quantization_config", None))
 
         devices = "0"
         if "parallel_config" in kwargs:
@@ -226,6 +227,7 @@ class AsyncOmni(OmniBase):
                     "diffusion_load_format": kwargs.get("diffusion_load_format", "default"),
                     "custom_pipeline_args": kwargs.get("custom_pipeline_args", None),
                     "quantization": kwargs.get("quantization", None),
+                    "quantization_config": quantization_config,
                     "worker_extension_cls": kwargs.get("worker_extension_cls", None),
                     "enable_sleep_mode": kwargs.get("enable_sleep_mode", False),
                     "enable_multithread_weight_load": kwargs.get("enable_multithread_weight_load", True),

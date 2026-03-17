@@ -6,6 +6,7 @@ import os
 import re
 import time
 from collections.abc import Generator, Iterable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
@@ -32,6 +33,14 @@ from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm_omni.diffusion.data import OmniDiffusionConfig
 from vllm_omni.diffusion.distributed.hsdp import HSDPInferenceConfig
 from vllm_omni.diffusion.model_loader.gguf_adapters import get_gguf_adapter
+from vllm_omni.diffusion.quantization.bitsandbytes import (
+    DiffusionBitsAndBytesConfig,
+    _is_vllm_linear,
+    apply_bnb_quantization,
+    matches_bnb_module_name,
+    patch_transformers_for_bnb_load,
+    set_bnb_quantized_components,
+)
 from vllm_omni.diffusion.registry import initialize_model
 
 logger = init_logger(__name__)
@@ -265,24 +274,76 @@ class DiffusersPipelineLoader:
             logger.info(f"Quantization enabled with CPU offload, using {load_device} for weight loading")
 
         target_device = torch.device(load_device)
+        enable_offload = bool(
+            getattr(od_config, "enable_cpu_offload", False) or getattr(od_config, "enable_layerwise_offload", False)
+        )
         with set_default_torch_dtype(od_config.dtype):
+            bnb_config = (
+                od_config.quantization_config
+                if isinstance(od_config.quantization_config, DiffusionBitsAndBytesConfig)
+                else None
+            )
             if od_config.parallel_config.use_hsdp:
                 model = self._load_model_with_hsdp(
                     od_config, load_format=load_format, custom_pipeline_name=custom_pipeline_name
                 )
             else:
                 with target_device:
-                    if load_format == "default":
-                        model = initialize_model(od_config)
-                    elif load_format == "custom_pipeline":
-                        model_cls = resolve_obj_by_qualname(custom_pipeline_name)
-                        model = model_cls(od_config=od_config)
-                logger.debug("Loading weights on %s ...", load_device)
-                if self._is_gguf_quantization(od_config):
-                    self._load_weights_with_gguf(model, od_config)
-                else:
-                    # Quantization does not happen in `load_weights` but after it
-                    self.load_weights(model)
+                    enable_hf_bnb_load = bool(
+                        bnb_config is not None and not enable_offload and target_device.type == "cuda"
+                    )
+                    patch_context = (
+                        patch_transformers_for_bnb_load(
+                            bnb_config,
+                            device=target_device,
+                            enable_cpu_offload=getattr(od_config, "enable_cpu_offload", False),
+                            enable_hf_bnb_load=enable_hf_bnb_load,
+                        )
+                        if bnb_config is not None
+                        else nullcontext(set())
+                    )
+                    with patch_context as bnb_loaded_components:
+                        if load_format == "default":
+                            model = initialize_model(od_config)
+                        elif load_format == "custom_pipeline":
+                            model_cls = resolve_obj_by_qualname(custom_pipeline_name)
+                            model = model_cls(od_config=od_config)
+
+                    # Pre-replace transformer Linear modules before loading weights to reduce peak memory.
+                    if bnb_config is not None:
+                        quantized_components = set(bnb_loaded_components)
+                        pre_replace_modules = set()
+                        sources = getattr(model, "weights_sources", ())
+                        for source in sources:
+                            prefix = getattr(source, "prefix", "")
+                            if prefix:
+                                module_name = prefix.split(".", 1)[0]
+                                if module_name:
+                                    pre_replace_modules.add(module_name)
+                        if pre_replace_modules:
+                            only_modules = []
+                            requested_modules = bnb_config.get_modules()
+                            for module_name in pre_replace_modules:
+                                if not matches_bnb_module_name(module_name, requested_modules):
+                                    continue
+                                component = getattr(model, module_name, None)
+                                if component is not None and _component_contains_vllm_linear(component):
+                                    continue
+                                only_modules.append(module_name)
+                            quantized_components |= apply_bnb_quantization(
+                                model,
+                                bnb_config,
+                                copy_weights=False,
+                                only_modules=only_modules,
+                            )
+                        set_bnb_quantized_components(model, quantized_components)
+
+                    logger.debug("Loading weights on %s ...", load_device)
+                    if self._is_gguf_quantization(od_config):
+                        self._load_weights_with_gguf(model, od_config)
+                    else:
+                        # Quantization does not happen in `load_weights` but after it
+                        self.load_weights(model)
 
             # Process weights after loading for quantization (e.g., FP8 online quantization)
             # This is needed for vLLM's quantization methods that need to transform weights
@@ -497,3 +558,8 @@ class DiffusersPipelineLoader:
             logger.debug("Applying HSDP to %s", name)
             apply_hsdp_to_model(trans, hsdp_config)
         return model
+
+
+def _component_contains_vllm_linear(component: nn.Module) -> bool:
+    """Return True if component includes vLLM LinearBase modules."""
+    return any(_is_vllm_linear(module) for module in component.modules())

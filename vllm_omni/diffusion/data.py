@@ -13,10 +13,13 @@ from pydantic import model_validator
 from typing_extensions import Self
 from vllm.config.utils import config
 from vllm.logger import init_logger
+from vllm.platforms import current_platform
 
 from vllm_omni.diffusion.quantization import (
+    DiffusionBitsAndBytesConfig,
     DiffusionQuantizationConfig,
     get_diffusion_quant_config,
+    normalize_diffusion_quant_method,
 )
 from vllm_omni.diffusion.utils.network_utils import is_port_available
 
@@ -328,6 +331,11 @@ class OmniDiffusionConfig:
     # Attention
     attention_backend: str | None = None
 
+    # Quantization (optional)
+    # NOTE: This is diffusion-only quantization (not LLM quantization).
+    quantization: str | None = None
+    quantization_config: "DiffusionQuantizationConfig | dict[str, Any] | None" = None
+
     # Running mode
     # mode: ExecutionMode = ExecutionMode.INFERENCE
 
@@ -559,6 +567,12 @@ class OmniDiffusionConfig:
             # If it's neither dict nor DiffusionCacheConfig, convert to empty config
             self.cache_config = DiffusionCacheConfig()
 
+        def _normalize_method_for_compare(method: str | None) -> str | None:
+            normalized = normalize_diffusion_quant_method(method)
+            if normalized in ("bitsandbytes_8bit", "bitsandbytes_4bit"):
+                return "bitsandbytes"
+            return normalized
+
         # Convert quantization config (deferred import to avoid circular imports)
         if self.quantization is not None or self.quantization_config is not None:
             from vllm_omni.diffusion.quantization import (
@@ -573,9 +587,14 @@ class OmniDiffusionConfig:
                 quant_method = config_dict.get("method", self.quantization)
                 # Filter out "method" key for kwargs
                 quant_kwargs = {k: v for k, v in config_dict.items() if k != "method"}
+                quant_method = normalize_diffusion_quant_method(quant_method, quant_kwargs)
 
                 # Validate conflicting methods
-                if self.quantization is not None and quant_method is not None and quant_method != self.quantization:
+                if (
+                    self.quantization is not None
+                    and quant_method is not None
+                    and _normalize_method_for_compare(self.quantization) != _normalize_method_for_compare(quant_method)
+                ):
                     logger.warning(
                         f"Conflicting quantization methods: quantization={self.quantization!r}, "
                         f"quantization_config['method']={quant_method!r}. Using quantization_config['method']."
@@ -583,12 +602,26 @@ class OmniDiffusionConfig:
 
                 self.quantization_config = get_diffusion_quant_config(quant_method, **quant_kwargs)
             elif self.quantization_config is None and self.quantization is not None:
-                self.quantization_config = get_diffusion_quant_config(self.quantization)
+                quant_kwargs: dict[str, Any] = {}
+                quant_method = normalize_diffusion_quant_method(self.quantization, quant_kwargs)
+                self.quantization_config = get_diffusion_quant_config(quant_method, **quant_kwargs)
             elif not isinstance(self.quantization_config, DiffusionQuantizationConfig):
                 raise TypeError(
                     f"quantization_config must be a DiffusionQuantizationConfig, dict, or None, "
                     f"got {type(self.quantization_config)!r}"
                 )
+
+        if isinstance(self.quantization_config, DiffusionBitsAndBytesConfig):
+            if current_platform.is_rocm():
+                try:
+                    from vllm.platforms.rocm import on_gfx9
+                except ImportError:
+                    on_gfx9 = None
+                if on_gfx9 is not None and on_gfx9():
+                    raise ValueError("bitsandbytes is not supported on ROCm gfx9 GPUs.")
+            if self.quantization_config.load_in_8bit and not self.enforce_eager:
+                logger.warning("CUDA graph is not supported on BitsAndBytes 8bit yet, fallback to the eager mode.")
+                self.enforce_eager = True
 
         if self.max_cpu_loras is None:
             self.max_cpu_loras = 1

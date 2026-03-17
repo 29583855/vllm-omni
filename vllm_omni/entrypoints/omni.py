@@ -23,6 +23,7 @@ from vllm.v1.utils import get_engine_client_zmq_addr
 
 from vllm_omni.config.stage_config import StageConfigFactory
 from vllm_omni.config.yaml_util import create_config
+from vllm_omni.diffusion.quantization import get_diffusion_quant_config, normalize_diffusion_quant_method
 from vllm_omni.distributed.omni_connectors import (
     get_stage_connector_config,
     initialize_orchestrator_connectors,
@@ -225,6 +226,15 @@ class OmniBase:
             cache_config = self._get_default_cache_config(cache_backend)
         return cache_config
 
+    def _normalize_quantization_config(self, quantization_config: Any | None) -> Any | None:
+        if isinstance(quantization_config, str):
+            try:
+                quantization_config = json.loads(quantization_config)
+            except json.JSONDecodeError:
+                logger.warning("Invalid quantization_config JSON, disabling quantization.")
+                quantization_config = None
+        return quantization_config
+
     def _create_default_diffusion_stage_cfg(self, kwargs: dict[str, Any]) -> list[dict[str, Any]]:
         """Create default diffusion stage configuration.
 
@@ -246,6 +256,29 @@ class OmniBase:
         # Normalize cache config before passing to factory
         cache_backend = kwargs.get("cache_backend", "none")
         cache_config = self._normalize_cache_config(cache_backend, kwargs.get("cache_config", None))
+        quantization_config = self._normalize_quantization_config(kwargs.get("quantization_config", None))
+        quant_method = kwargs.get("quantization", None)
+        if isinstance(quantization_config, dict) and "method" in quantization_config:
+            quant_method = quantization_config.get("method")
+        if isinstance(quant_method, str):
+            normalized = normalize_diffusion_quant_method(quant_method)
+            if normalized is None:
+                logger.warning("Invalid diffusion quantization method %r; disabling quantization.", quant_method)
+                kwargs["quantization"] = None
+                if isinstance(quantization_config, dict):
+                    quantization_config.pop("method", None)
+            else:
+                try:
+                    get_diffusion_quant_config(normalized)
+                except ValueError:
+                    logger.warning(
+                        "Unsupported diffusion quantization method %r; disabling quantization.", quant_method
+                    )
+                    kwargs["quantization"] = None
+                    if isinstance(quantization_config, dict):
+                        quantization_config.pop("method", None)
+        if quantization_config is not None:
+            kwargs["quantization_config"] = quantization_config
 
         # Update kwargs with normalized values
         kwargs_copy = dict(kwargs)

@@ -276,6 +276,26 @@ class OmniServeCommand(CLISubcommand):
             help="Enable cache-dit summary logging after diffusion forward passes.",
         )
 
+        # Quantization parameters (diffusion-only)
+        omni_config_group.add_argument(
+            "--diffusion-quantization",
+            type=str,
+            default=None,
+            dest="quantization",
+            help="Diffusion quantization method (e.g., bitsandbytes).",
+        )
+        omni_config_group.add_argument(
+            "--diffusion-quantization-config",
+            type=str,
+            default=None,
+            dest="quantization_config",
+            help=(
+                "JSON string for diffusion quantization config. For bitsandbytes, "
+                'use fields like \'{"load_in_4bit": true, "bnb_4bit_compute_dtype": "bfloat16", '
+                '"bnb_4bit_quant_type": "nf4", "bnb_4bit_use_double_quant": true}\'.'
+            ),
+        )
+
         # VAE memory optimization parameters
         omni_config_group.add_argument(
             "--vae-use-slicing",
