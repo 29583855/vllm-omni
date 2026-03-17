@@ -133,8 +133,14 @@ def omni_snapshot_download(model_id) -> str:
             allow_patterns=["*"],
             require_all=True,
         )
+    except huggingface_hub.errors.GatedRepoError:
+        raise ValueError(
+            f"Access to model '{model_id}' is restricted. "
+            f"Visit https://huggingface.co/{model_id} to accept "
+            f"the license and request access."
+        )
     except huggingface_hub.errors.RepositoryNotFoundError:
-        logger.warning(f"Repository not found for '{model_id}'.")
+        raise ValueError(f"Repository not found for '{model_id}'. Please check the model name or path.")
     return model_id
 
 
