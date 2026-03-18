@@ -12,7 +12,6 @@ Easy, fast, and cheap omni-modality model serving for everyone
 | <a href="https://vllm-omni.readthedocs.io/en/latest/"><b>Documentation</b></a> | <a href="https://discuss.vllm.ai"><b>User Forum</b></a> | <a href="https://slack.vllm.ai"><b>Developer Slack</b></a> | <a href="docs/assets/WeChat.jpg"><b>WeChat</b></a> | <a href="https://arxiv.org/abs/2602.02204"><b>Paper</b></a> | <a href="https://docs.google.com/presentation/d/1XJWgv79lORl8rbaVvp2d5Sqs6ZEBgAgj/edit?slide=id.p1#slide=id.p1"><b>Slides</b></a> |
 </p>
 
-
 ---
 
 *Latest News* 🔥
@@ -67,6 +66,17 @@ Visit our [documentation](https://vllm-omni.readthedocs.io/en/latest/) to learn 
 - [Quickstart](https://vllm-omni.readthedocs.io/en/latest/getting_started/quickstart/)
 - [List of Supported Models](https://vllm-omni.readthedocs.io/en/latest/models/supported_models/)
 
+### Installation Notes
+
+When installing vLLM-Omni version 0.17.0, we recommend using the following command to ensure compatibility:
+```bash
+uv pip install vllm==0.17.0 --torch-backend=cu129
+```
+Alternatively, you can use the `--torch-backend=auto` flag, but be aware that this may lead to a mismatch with the prebuilt vLLM wheel on newer driver setups. If you encounter issues, you can try the above command or refer to the upstream vLLM documentation for more information:
+- https://github.com/vllm-project/vllm/blob/main/docs/getting_started/installation/gpu.cuda.inc.md
+- https://github.com/vllm-project/vllm/issues/31018
+- https://github.com/vllm-project/vllm/issues/30435
+
 ## Contributing
 
 We welcome and value any contributions and collaborations.
@@ -95,3 +105,19 @@ Feel free to ask questions, provide feedbacks and discuss with fellow users of v
 ## License
 
 Apache License 2.0, as found in the [LICENSE](./LICENSE) file.
+
+### New Model: VoXtream2
+
+We are excited to announce the support for the new model **VoXtream2**. This model is a 0.5B parameter zero-shot full-stream Text-to-Speech model with dynamic speaking-rate control.
+
+#### Architecture
+
+VoXtream2 uses a fully autoregressive, codec-based TTS architecture with three transformer components:
+
+- Incremental Phoneme Transformer (streaming phoneme processing)
+- Temporal Transformer (semantic + duration tokens via monotonic alignment)
+- Depth Transformer (acoustic codec token generation)
+
+#### Audio Codec
+
+VoXtream2 uses the Mimi (Kyut
