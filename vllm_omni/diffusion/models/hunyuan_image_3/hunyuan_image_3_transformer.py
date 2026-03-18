@@ -63,6 +63,17 @@ from vllm_omni.diffusion.distributed.utils import get_local_device
 from vllm_omni.diffusion.layers.rope import RotaryEmbedding
 from vllm_omni.diffusion.models.hunyuan_image_3.hunyuan_fused_moe import HunyuanFusedMoE
 
+try:
+    from vllm_omni.diffusion.attention.backends.utils.fa import (
+        HAS_FLASH_ATTN as _HAS_FLASH_ATTN,
+    )
+    from vllm_omni.diffusion.attention.backends.utils.fa import (
+        flash_attn_func as _flash_attn_func,
+    )
+except ImportError:
+    _HAS_FLASH_ATTN = False
+    _flash_attn_func = None
+
 logger = logging.getLogger(__name__)
 
 
@@ -943,18 +954,32 @@ class ImageKVCacheManager:
         else:
             key, value = self._update_image_kv_caches(key, value, seq_len)
 
-        query = query.transpose(1, 2).contiguous()
-        key = key.transpose(1, 2).contiguous()
-        value = value.transpose(1, 2).contiguous()
+        use_flash = not first_step and _HAS_FLASH_ATTN and query.dtype in (torch.float16, torch.bfloat16)
 
-        key = repeat_kv(key, repeat_num)
-        value = repeat_kv(value, repeat_num)
+        if use_flash:
+            # Denoising steps 2-50: use FlashAttention without mask.
+            # Q = image tokens only, KV = [text_cached | image_new | last_cached].
+            # In the generalized causal mask, image tokens cannot attend to the
+            # last cached token (it comes after them), so we exclude it from KV.
+            # flash_attn_func handles GQA natively (no repeat_kv needed).
+            attn_output = _flash_attn_func(
+                query.contiguous(),
+                key[:, :-1].contiguous(),
+                value[:, :-1].contiguous(),
+                causal=False,
+            )
+        else:
+            # Step 1 or fallback: SDPA with 4D generalized causal mask.
+            query = query.transpose(1, 2).contiguous()
+            key = key.transpose(1, 2).contiguous()
+            value = value.transpose(1, 2).contiguous()
 
-        attention_mask = attention_mask.contiguous()
+            key = repeat_kv(key, repeat_num)
+            value = repeat_kv(value, repeat_num)
 
-        attn_output = F.scaled_dot_product_attention(query, key, value, attn_mask=attention_mask, dropout_p=0.0)
-
-        attn_output = attn_output.transpose(1, 2).contiguous()  # [bs, q_len, heads, head_dim]
+            attention_mask = attention_mask.contiguous()
+            attn_output = F.scaled_dot_product_attention(query, key, value, attn_mask=attention_mask, dropout_p=0.0)
+            attn_output = attn_output.transpose(1, 2).contiguous()
         attn_output = attn_output.reshape(bs * q_len, head_num_per_rank, head_dim)
         return attn_output
 
