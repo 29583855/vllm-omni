@@ -57,7 +57,7 @@ from typing import Any
 import aiohttp
 import numpy as np
 import requests
-from backends import RequestFuncInput, RequestFuncOutput, backends_function_mapping
+from backends import RequestFuncInput, RequestFuncOutput, async_request_openai_videos, backends_function_mapping
 from tqdm.asyncio import tqdm
 
 
@@ -756,6 +756,8 @@ async def benchmark(args):
 
     # Setup API URL and request function based on backend
     request_func, api_url = backends_function_mapping[args.backend]
+    if args.backend == "openai" and args.task in ("t2v", "i2v", "ti2v"):
+        request_func, api_url = async_request_openai_videos, "/v1/videos"
     api_url = f"{args.base_url}{api_url}"
 
     if args.dataset == "vbench":
@@ -989,8 +991,7 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    if args.backend == "openai" and args.task != "t2i":
-        raise ValueError(
-            f"Backend 'openai' does not support task '{args.task}'. Use '--backend vllm-omni' for video tasks."
-        )
+    if args.backend == "openai" and args.task in ["i2i", "ti2i"]:
+        raise ValueError(f"Backend 'openai' does not support task '{args.task}'. Use '--backend vllm-omni' instead.")
+
     asyncio.run(benchmark(args))

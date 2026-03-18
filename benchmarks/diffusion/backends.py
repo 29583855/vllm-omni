@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import mimetypes
 import os
@@ -189,6 +190,98 @@ async def async_request_openai_images(
 
     if pbar:
         pbar.update(1)
+    return output
+
+
+async def async_request_openai_videos(
+    input: RequestFuncInput,
+    session: aiohttp.ClientSession,
+    pbar: tqdm | None = None,
+) -> RequestFuncOutput:
+    """
+    Send request to OpenAI's /v1/videos endpoint.
+    """
+    output = RequestFuncOutput()
+    output.start_time = time.perf_counter()
+
+    # Build size string from width/height
+    width = input.width or 1024
+    height = input.height or 1024
+    size = f"{width}x{height}"
+
+    data: aiohttp.FormData = aiohttp.FormData()
+    data.add_field("prompt", input.prompt)
+    data.add_field("model", input.model)
+    data.add_field("size", size)
+
+    # Add optional parameters
+    if input.num_frames is not None:
+        data.add_field("num_frames", str(input.num_frames))
+    if input.fps is not None:
+        data.add_field("fps", str(input.fps))
+    if input.num_inference_steps is not None:
+        data.add_field("num_inference_steps", str(input.num_inference_steps))
+    if input.seed is not None:
+        data.add_field("seed", str(input.seed))
+    if input.image_paths and len(input.image_paths) > 0:
+        image_path = input.image_paths[0]
+        data.add_field(
+            "input_reference",
+            open(image_path, "rb"),
+            filename=os.path.basename(image_path),
+            content_type=_guess_mime_type(image_path),
+        )
+
+    # Add any extra body parameters
+    added_fields = {"prompt", "model", "size", "num_frames", "fps", "num_inference_steps", "seed"}
+    if input.extra_body:
+        for key, value in input.extra_body.items():
+            if key not in added_fields:
+                data.add_field(key, str(value))
+
+    headers = {"Authorization": "Bearer EMPTY"}
+
+    try:
+        # Create video generation job
+        post_success = False
+        async with session.post(input.api_url, data=data, headers=headers) as response:
+            if response.status == 200:
+                resp_json = await response.json()
+                video_id = resp_json["id"]
+                post_success = True
+            else:
+                output.error = f"HTTP {response.status}: {await response.text()}"
+                output.success = False
+
+        # Poll for completion
+        if post_success:
+            poll_url = f"{input.api_url}/{video_id}"
+            while True:
+                async with session.get(poll_url) as response:
+                    resp_json = await response.json()
+                    status = resp_json["status"]
+                    if status == "completed":
+                        output.success = True
+                        output.response_body = resp_json
+                        break
+                    elif status == "failed":
+                        output.error = resp_json.get("error", "Video generation failed")
+                        output.success = False
+                        break
+
+                    await asyncio.sleep(1)
+    except Exception as e:
+        output.error = str(e)
+        output.success = False
+
+    output.latency = time.perf_counter() - output.start_time
+
+    if output.success and input.slo_ms is not None:
+        output.slo_achieved = (output.latency * 1000.0) <= float(input.slo_ms)
+
+    if pbar:
+        pbar.update(1)
+
     return output
 
 
