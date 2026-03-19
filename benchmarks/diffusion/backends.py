@@ -10,6 +10,8 @@ from typing import Any
 import aiohttp
 from tqdm import tqdm
 
+_DEFAULT_VIDEO_POLL_TIMEOUT = 60 * 5  # seconds
+
 
 @dataclass
 class RequestFuncInput:
@@ -225,6 +227,14 @@ async def async_request_openai_videos(
         data.add_field("seed", str(input.seed))
     if input.image_paths and len(input.image_paths) > 0:
         image_path = input.image_paths[0]
+
+        if not os.path.exists(image_path):
+            output.error = f"Image file not found: {image_path}"
+            output.success = False
+            if pbar:
+                pbar.update(1)
+            return output
+
         data.add_field(
             "input_reference",
             open(image_path, "rb"),
@@ -255,6 +265,7 @@ async def async_request_openai_videos(
 
         # Poll for completion
         if post_success:
+            deadline = asyncio.get_running_loop().time() + _DEFAULT_VIDEO_POLL_TIMEOUT
             poll_url = f"{input.api_url}/{video_id}"
             while True:
                 async with session.get(poll_url) as response:
@@ -270,6 +281,8 @@ async def async_request_openai_videos(
                         break
 
                     await asyncio.sleep(1)
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise RuntimeError(f"Timed out waiting for video job {video_id} to complete")
     except Exception as e:
         output.error = str(e)
         output.success = False
