@@ -13,10 +13,12 @@ import numpy as np
 from fastapi import Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from transformers.utils.hub import cached_file
+from vllm.engine.protocol import EngineClient
+from vllm.entrypoints.logger import RequestLogger
 from vllm.entrypoints.openai.engine.serving import OpenAIServing
+from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.logger import init_logger
 from vllm.multimodal.media import MediaConnector
-from vllm.utils import random_uuid
 
 from vllm_omni.entrypoints.openai.audio_utils_mixin import AudioMixin
 from vllm_omni.entrypoints.openai.metadata_manager import MetadataManager
@@ -126,8 +128,22 @@ def _validate_path_within_directory(file_path: Path, directory: Path) -> bool:
 
 
 class OmniOpenAIServingSpeech(OpenAIServing, AudioMixin):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        engine_client: EngineClient,
+        models: OpenAIServingModels,
+        *,
+        request_logger: RequestLogger | None,
+        return_tokens_as_token_ids: bool = False,
+        log_error_stack: bool = False,
+    ):
+        super().__init__(
+            engine_client,
+            models,
+            request_logger=request_logger,
+            return_tokens_as_token_ids=return_tokens_as_token_ids,
+            log_error_stack=log_error_stack,
+        )
         # Initialize uploaded speakers storage
         speech_voice_samples_dir = os.environ.get("SPEECH_VOICE_SAMPLES", "/tmp/voice_samples")
         self.uploaded_speakers_dir = Path(speech_voice_samples_dir)
@@ -851,7 +867,8 @@ class OmniOpenAIServingSpeech(OpenAIServing, AudioMixin):
     async def _prepare_speech_generation(
         self,
         request: OpenAICreateSpeechRequest,
-    ) -> tuple[str, Any, dict[str, Any]]:
+        request_id: str,
+    ) -> tuple[Any, dict[str, Any]]:
         if self.engine_client.errored:
             raise self.engine_client.dead_error
 
@@ -882,7 +899,6 @@ class OmniOpenAIServingSpeech(OpenAIServing, AudioMixin):
             tts_params = {}
             prompt = {"prompt": request.input}
 
-        request_id = f"speech-{random_uuid()}"
         model_type = (
             "fish_speech"
             if self._is_fish_speech
@@ -912,19 +928,20 @@ class OmniOpenAIServingSpeech(OpenAIServing, AudioMixin):
             sampling_params_list=sampling_params_list,
             output_modalities=["audio"],
         )
-        return request_id, generator, tts_params
+        return generator, tts_params
 
-    async def _iter_pcm_audio_bytes(self, request: OpenAICreateSpeechRequest):
+    async def _iter_pcm_audio_bytes(self, request: OpenAICreateSpeechRequest, request_id: str):
         """Yield raw PCM bytes for a speech request as soon as chunks are decoded."""
-        request_id, generator, _ = await self._prepare_speech_generation(request)
+        generator, _ = await self._prepare_speech_generation(request, request_id)
         async for chunk in self._generate_pcm_chunks(generator, request_id):
             yield chunk
 
     async def _generate_audio_bytes(
         self,
         request: OpenAICreateSpeechRequest,
+        request_id: str,
     ) -> tuple[bytes, str]:
-        request_id, generator, _ = await self._prepare_speech_generation(request)
+        generator, _ = await self._prepare_speech_generation(request, request_id)
 
         final_output: OmniRequestOutput | None = None
         async for res in generator:
@@ -992,7 +1009,9 @@ class OmniOpenAIServingSpeech(OpenAIServing, AudioMixin):
         if error_check_ret is not None:
             logger.error("Error with model %s", error_check_ret)
             return error_check_ret
-
+        if self.engine_client.errored:
+            raise self.engine_client.dead_error
+        request_id = f"speech_{self._base_request_id(raw_request)}"
         try:
             if request.stream:
                 # Determine response format and media type for streaming
@@ -1013,13 +1032,13 @@ class OmniOpenAIServingSpeech(OpenAIServing, AudioMixin):
                     )
 
                 media_type = "audio/wav" if response_format == "wav" else "audio/pcm"
-                request_id, generator, _ = await self._prepare_speech_generation(request)
+                generator, _ = await self._prepare_speech_generation(request, request_id)
                 return StreamingResponse(
                     self._generate_audio_chunks(generator, request_id, response_format),
                     media_type=media_type,
                 )
 
-            audio_bytes, media_type = await self._generate_audio_bytes(request)
+            audio_bytes, media_type = await self._generate_audio_bytes(request, request_id)
             return Response(content=audio_bytes, media_type=media_type)
 
         except asyncio.CancelledError:

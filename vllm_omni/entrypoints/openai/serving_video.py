@@ -6,9 +6,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from PIL import Image
 from vllm.engine.protocol import EngineClient
 from vllm.logger import init_logger
@@ -19,9 +19,12 @@ from vllm_omni.entrypoints.openai.protocol.videos import (
     VideoGenerationRequest,
     VideoGenerationResponse,
 )
-from vllm_omni.entrypoints.openai.utils import get_stage_type, parse_lora_request
 from vllm_omni.entrypoints.openai.video_api_utils import encode_video_base64
+from vllm_omni.entrypoints.openai.vision_utils_mixin import VisionMixin
 from vllm_omni.inputs.data import OmniDiffusionSamplingParams, OmniSamplingParams, OmniTextPrompt
+
+if TYPE_CHECKING:
+    from vllm_omni.entrypoints.async_omni_diffusion import AsyncOmniDiffusion
 
 logger = init_logger(__name__)
 
@@ -33,7 +36,7 @@ class ReferenceImage:
     data: Image.Image
 
 
-class OmniOpenAIServingVideo:
+class OmniOpenAIServingVideo(VisionMixin):
     """OpenAI-style video generation handler for omni diffusion models."""
 
     def __init__(
@@ -46,27 +49,15 @@ class OmniOpenAIServingVideo:
         self._model_name = model_name
         self._stage_configs = stage_configs
 
-    @property
-    def model_name(self) -> str | None:
-        return self._model_name
-
-    @property
-    def stage_configs(self) -> list[Any] | None:
-        return self._stage_configs
-
-    def set_stage_configs_if_missing(self, stage_configs: list[Any] | None) -> None:
-        if self._stage_configs is None and stage_configs is not None:
-            self._stage_configs = stage_configs
-
     @classmethod
     def for_diffusion(
         cls,
-        diffusion_engine: EngineClient,
+        diffusion_engine: AsyncOmniDiffusion,
         model_name: str,
         stage_configs: list[Any] | None = None,
     ) -> OmniOpenAIServingVideo:
         return cls(
-            diffusion_engine,
+            diffusion_engine,  # type: ignore
             model_name=model_name,
             stage_configs=stage_configs,
         )
@@ -74,10 +65,22 @@ class OmniOpenAIServingVideo:
     async def generate_videos(
         self,
         request: VideoGenerationRequest,
-        reference_id: str,
+        raw_request: Request | None = None,
         *,
         reference_image: ReferenceImage | None = None,
     ) -> VideoGenerationResponse:
+        model_name, app_stage_configs = self._resolve_runtime_context(raw_request)
+        if self.stage_configs is None:
+            self.set_stage_configs_if_missing(app_stage_configs)
+        request_id = f"video_gen_{self._base_request_id(raw_request)}"
+
+        if request.model is not None and model_name is not None and request.model != model_name:
+            logger.warning(
+                "Model mismatch: request specifies '%s' but server is running '%s'. Using server model.",
+                request.model,
+                model_name,
+            )
+
         prompt: OmniTextPrompt = OmniTextPrompt(prompt=request.prompt)
         if request.negative_prompt is not None:
             prompt["negative_prompt"] = request.negative_prompt
@@ -122,7 +125,11 @@ class OmniOpenAIServingVideo:
         if request.flow_shift is not None:
             gen_params.extra_args["flow_shift"] = request.flow_shift
 
-        self._apply_lora(request.lora, gen_params)
+        lora_request, lora_scale = self._parse_lora_request(request.lora)
+        if lora_request:
+            gen_params.lora_request = lora_request
+        if lora_scale is not None:
+            gen_params.lora_scale = lora_scale
 
         logger.info(
             "Video sampling params: steps=%s guidance=%s guidance_2=%s seed=%s",
@@ -132,7 +139,7 @@ class OmniOpenAIServingVideo:
             gen_params.seed,
         )
 
-        result = await self._run_generation(prompt, gen_params, reference_id)
+        result = await self._run_generation(prompt, gen_params, request_id)
         _t_encode_start = time.perf_counter()
         videos = self._extract_video_outputs(result)
         audios = self._extract_audio_outputs(result, expected_count=len(videos))
@@ -158,23 +165,6 @@ class OmniOpenAIServingVideo:
         logger.info("Video response encoding (MP4+base64): %.2f ms", _t_encode_ms)
         return VideoGenerationResponse(created=int(time.time()), data=video_data)
 
-    @staticmethod
-    def _apply_lora(lora_body: Any, gen_params: OmniDiffusionSamplingParams) -> None:
-        try:
-            lora_request, lora_scale = parse_lora_request(lora_body)
-        except ValueError as e:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST.value,
-                detail=str(e),
-            ) from e
-
-        if lora_request is None:
-            return
-
-        gen_params.lora_request = lora_request
-        if lora_scale is not None:
-            gen_params.lora_scale = lora_scale
-
     async def _run_generation(
         self,
         prompt: OmniTextPrompt,
@@ -191,7 +181,8 @@ class OmniOpenAIServingVideo:
 
         # Video generation endpoint only supports diffusion stages.
         for stage in stage_configs:
-            stage_type = get_stage_type(stage)
+            stage_type = self._get_stage_type(stage)
+
             if stage_type != "diffusion":
                 raise HTTPException(
                     status_code=HTTPStatus.SERVICE_UNAVAILABLE.value,

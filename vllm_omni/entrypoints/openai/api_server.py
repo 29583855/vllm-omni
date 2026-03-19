@@ -2,31 +2,25 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import asyncio
 import base64
-import io
 import json
 import multiprocessing
 import multiprocessing.forkserver as forkserver
 import os
 
 # Image generation API imports
-import random
 import time
-import uuid
 from argparse import Namespace
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
-import httpx
 import vllm.envs as envs
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from PIL import Image
 from pydantic import BaseModel, Field
 from starlette.datastructures import State
 from starlette.routing import Route
-from vllm import SamplingParams
 from vllm.engine.protocol import EngineClient
 from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
 from vllm.entrypoints.chat_utils import load_chat_template
@@ -35,27 +29,13 @@ from vllm.entrypoints.logger import RequestLogger
 from vllm.entrypoints.mcp.tool_server import DemoToolServer, MCPToolServer, ToolServer
 from vllm.entrypoints.openai.api_server import build_app as build_openai_app
 from vllm.entrypoints.openai.api_server import setup_server as setup_openai_server
-
-# vLLM moved `base` from openai.basic.api_router to serve.instrumentator.basic.
-# Keep a fallback for older/newer upstream layouts during rebase windows.
-try:
-    from vllm.entrypoints.serve.instrumentator.basic import base
-except ModuleNotFoundError:
-    from vllm.entrypoints.openai.basic.api_router import base
 from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionRequest,
     ChatCompletionResponse,
 )
-
-# yapf conflicts with isort for this block
-# yapf: disable
-# yapf: enable
 from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion
 from vllm.entrypoints.openai.engine.protocol import (
     ErrorResponse,
-    ModelCard,
-    ModelList,
-    ModelPermission,
 )
 from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
@@ -84,14 +64,12 @@ from vllm.tool_parsers import ToolParserManager
 from vllm.utils.system_utils import decorate_logs
 
 from vllm_omni.entrypoints.async_omni import AsyncOmni
+from vllm_omni.entrypoints.openai.diffusion_models import DiffusionServingModels
 from vllm_omni.entrypoints.openai.errors import InvalidInputReferenceError
-from vllm_omni.entrypoints.openai.image_api_utils import (
-    encode_image_base64,
-    parse_size,
-)
 from vllm_omni.entrypoints.openai.protocol.audio import OpenAICreateSpeechRequest
 from vllm_omni.entrypoints.openai.protocol.images import (
-    ImageData,
+    ImageEditRequest,
+    ImageEditResponse,
     ImageGenerationRequest,
     ImageGenerationResponse,
 )
@@ -106,14 +84,21 @@ from vllm_omni.entrypoints.openai.protocol.videos import (
     VideoResponse,
 )
 from vllm_omni.entrypoints.openai.serving_chat import OmniOpenAIServingChat
+from vllm_omni.entrypoints.openai.serving_image import OmniOpenAIServingImage
 from vllm_omni.entrypoints.openai.serving_speech import OmniOpenAIServingSpeech
 from vllm_omni.entrypoints.openai.serving_speech_stream import OmniStreamingSpeechHandler
 from vllm_omni.entrypoints.openai.serving_video import OmniOpenAIServingVideo, ReferenceImage
 from vllm_omni.entrypoints.openai.storage import STORAGE_MANAGER
 from vllm_omni.entrypoints.openai.stores import VIDEO_STORE, VIDEO_TASKS
-from vllm_omni.entrypoints.openai.utils import get_stage_type, parse_lora_request
+from vllm_omni.entrypoints.openai.utils import get_stage_type
 from vllm_omni.entrypoints.openai.video_api_utils import decode_input_reference
-from vllm_omni.inputs.data import OmniDiffusionSamplingParams, OmniSamplingParams, OmniTextPrompt
+
+# vLLM moved `base` from openai.basic.api_router to serve.instrumentator.basic.
+# Keep a fallback for older/newer upstream layouts during rebase windows.
+try:
+    from vllm.entrypoints.serve.instrumentator.basic import base
+except ModuleNotFoundError:
+    from vllm.entrypoints.openai.basic.api_router import base  # type: ignore[reportMissingImports]
 
 logger = init_logger(__name__)
 router = APIRouter()
@@ -181,53 +166,6 @@ def _remove_route_from_app(app, path: str, methods: set[str] | None = None):
 
     for route in routes_to_remove:
         app.routes.remove(route)
-
-
-class _DiffusionServingModels:
-    """Minimal OpenAIServingModels implementation for diffusion-only servers.
-
-    vLLM's /v1/models route expects `app.state.openai_serving_models` to expose
-    `show_available_models()`. In pure diffusion mode we don't initialize the
-    full OpenAIServingModels (it depends on LLM-specific processors), so we
-    provide a lightweight fallback.
-    """
-
-    class _NullModelConfig:
-        def __getattr__(self, name):
-            return None
-
-    class _Unsupported:
-        def __init__(self, name: str):
-            self.name = name
-
-        def __call__(self, *args, **kwargs):
-            raise NotImplementedError(f"{self.name} is not supported in diffusion mode")
-
-        def __getattr__(self, attr):
-            raise NotImplementedError(f"{self.name}.{attr} is not supported in diffusion mode")
-
-    def __init__(self, base_model_paths: list[BaseModelPath]) -> None:
-        self._base_model_paths = base_model_paths
-        self.model_config = self._NullModelConfig()
-
-    @property
-    def base_model_paths(self) -> list[BaseModelPath]:
-        return self._base_model_paths
-
-    def __getattr__(self, name):
-        return self._Unsupported(name)
-
-    async def show_available_models(self) -> ModelList:
-        return ModelList(
-            data=[
-                ModelCard(
-                    id=base_model.name,
-                    root=base_model.model_path,
-                    permission=[ModelPermission()],
-                )
-                for base_model in self._base_model_paths
-            ]
-        )
 
 
 # Server entry points
@@ -376,7 +314,7 @@ async def build_async_omni(
     # Ensures everything is shutdown and cleaned up on error/exit
     async with build_async_omni_from_stage_config(
         args,
-        disable_frontend_multiprocessing=disable_frontend_multiprocessing,
+        disable_frontend_multiprocessing=bool(disable_frontend_multiprocessing),
     ) as async_omni:
         yield async_omni
 
@@ -478,19 +416,25 @@ async def omni_init_app_state(
         model_name = served_model_names[0] if served_model_names else args.model
         state.vllm_config = None
         state.diffusion_engine = engine_client
-        state.openai_serving_models = _DiffusionServingModels(base_model_paths)
+        state.openai_serving_models = DiffusionServingModels(base_model_paths)
         # OMNI: tokenization endpoints are not supported in pure diffusion mode.
         state.openai_serving_tokenization = None
 
         # Use for_diffusion method to create chat handler
         state.openai_serving_chat = OmniOpenAIServingChat.for_diffusion(
-            diffusion_engine=engine_client,  # type: ignore
+            diffusion_engine=engine_client,  # type: ignore[arg-type]
             model_name=model_name,
         )
 
         diffusion_stage_configs = engine_client.stage_configs if hasattr(engine_client, "stage_configs") else None
         state.openai_serving_video = OmniOpenAIServingVideo.for_diffusion(
-            diffusion_engine=engine_client,  # type: ignore
+            diffusion_engine=engine_client,  # type: ignore[arg-type]
+            model_name=model_name,
+            stage_configs=diffusion_stage_configs,
+        )
+
+        state.openai_serving_image = OmniOpenAIServingImage.for_diffusion(
+            diffusion_engine=engine_client,  # type: ignore[arg-type]
             model_name=model_name,
             stage_configs=diffusion_stage_configs,
         )
@@ -781,20 +725,30 @@ async def omni_init_app_state(
         stage_configs=state.stage_configs,
     )
 
+    state.openai_serving_image = OmniOpenAIServingImage(
+        engine_client,
+        model_name=served_model_names[0] if served_model_names else None,
+        stage_configs=state.stage_configs,
+    )
+
     state.enable_server_load_tracking = args.enable_server_load_tracking
     state.server_load_metrics = 0
 
 
-def Omnivideo(request: Request) -> OmniOpenAIServingVideo | None:
+def OmniVideo(request: Request) -> OmniOpenAIServingVideo | None:
     return request.app.state.openai_serving_video
 
 
-def Omnichat(request: Request) -> OmniOpenAIServingChat | None:
+def OmniChat(request: Request) -> OmniOpenAIServingChat | None:
     return request.app.state.openai_serving_chat
 
 
-def Omnispeech(request: Request) -> OmniOpenAIServingSpeech | None:
+def OmniSpeech(request: Request) -> OmniOpenAIServingSpeech | None:
     return request.app.state.openai_serving_speech
+
+
+def OmniImage(request: Request) -> OmniOpenAIServingImage | None:
+    return request.app.state.openai_serving_image
 
 
 @router.post(
@@ -811,7 +765,7 @@ def Omnispeech(request: Request) -> OmniOpenAIServingSpeech | None:
 @load_aware_call
 async def create_chat_completion(request: ChatCompletionRequest, raw_request: Request):
     metrics_header_format = raw_request.headers.get(ENDPOINT_LOAD_METRICS_FORMAT_HEADER_LABEL, "")
-    handler = Omnichat(raw_request)
+    handler = OmniChat(raw_request)
     if handler is None:
         base_server = getattr(raw_request.app.state, "openai_serving_tokenization", None)
         if base_server is None:
@@ -886,21 +840,7 @@ _remove_route_from_router(router, "/v1/audio/speech", {"POST"})
 @with_cancellation
 @load_aware_call
 async def create_speech(request: OpenAICreateSpeechRequest, raw_request: Request):
-    """Generate speech audio from text using the loaded TTS model.
-
-    Args:
-        request: Speech synthesis request in OpenAI-compatible format.
-        raw_request: Raw FastAPI request for accessing app state.
-
-    Returns:
-        The generated audio response, or an OpenAI-style error payload when
-        the request cannot be fulfilled.
-
-    Raises:
-        HTTPException: If the server does not support speech generation or the
-        synthesis request fails unexpectedly.
-    """
-    handler = Omnispeech(raw_request)
+    handler = OmniSpeech(raw_request)
     if handler is None:
         base_server = getattr(raw_request.app.state, "openai_serving_tokenization", None)
         if base_server is None:
@@ -931,17 +871,8 @@ async def create_speech(request: OpenAICreateSpeechRequest, raw_request: Request
     },
 )
 async def list_voices(raw_request: Request):
-    """List available TTS voices exposed by the loaded speech model.
-
-    Args:
-        raw_request: Raw FastAPI request for accessing app state.
-
-    Returns:
-        A JSON payload containing the sorted set of supported speaker names, or
-        an OpenAI-style error response when the current server configuration
-        does not support the Speech API.
-    """
-    handler = Omnispeech(raw_request)
+    """List available TTS voices/speakers from the loaded model."""
+    handler = OmniSpeech(raw_request)
     if handler is None:
         return base(raw_request).create_error_response(message="The model does not support Speech API")
 
@@ -994,7 +925,7 @@ async def upload_voice(
     Returns:
         JSON response with voice information
     """
-    handler = Omnispeech(raw_request)
+    handler = OmniSpeech(raw_request)
     if handler is None:
         return base(raw_request).create_error_response(message="The model does not support Speech API")
 
@@ -1032,7 +963,7 @@ async def delete_voice(name: str, raw_request: Request):
     Returns:
         JSON response indicating success or failure
     """
-    handler = Omnispeech(raw_request)
+    handler = OmniSpeech(raw_request)
     if handler is None:
         return base(raw_request).create_error_response(message="The model does not support Speech API")
 
@@ -1055,7 +986,7 @@ async def delete_voice(name: str, raw_request: Request):
 
 
 @router.websocket("/v1/audio/speech/stream")
-async def streaming_speech(websocket: WebSocket):
+async def streaming_speech(websocket: WebSocket, raw_request: Request):
     """WebSocket endpoint for streaming text input TTS.
 
     Accepts text incrementally, splits at sentence boundaries, and
@@ -1072,7 +1003,7 @@ async def streaming_speech(websocket: WebSocket):
         )
         await websocket.close()
         return
-    await handler.handle_session(websocket)
+    await handler.handle_session(websocket, raw_request)
 
 
 # Health and Model endpoints for diffusion mode
@@ -1168,99 +1099,21 @@ async def show_available_models(raw_request: Request) -> JSONResponse:
         HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
     },
 )
-async def generate_images(request: ImageGenerationRequest, raw_request: Request) -> ImageGenerationResponse:
-    """Generate images from text prompts using diffusion models.
-
-    OpenAI DALL-E compatible endpoint for text-to-image generation.
-    Only supports multi-stage omni mode with diffusion stages.
-
-    Args:
-        request: Image generation request with prompt and parameters
-        raw_request: Raw FastAPI request for accessing app state
-
-    Returns:
-        ImageGenerationResponse with generated images as base64 PNG
-
-    Raises:
-        HTTPException: For validation errors, missing engine, or generation failures
-    """
-    # Get engine client (AsyncOmni) from app state
-    engine_client, model_name, stage_configs = _get_engine_and_model(raw_request)
-
-    # Validate model field (warn if mismatch, don't error)
-    if request.model is not None and request.model != model_name:
-        logger.warning(
-            f"Model mismatch: request specifies '{request.model}' but "
-            f"server is running '{model_name}'. Using server model."
-        )
-
-    try:
-        # Build params - pass through user values directly
-        prompt: OmniTextPrompt = {"prompt": request.prompt}
-        if request.negative_prompt is not None:
-            prompt["negative_prompt"] = request.negative_prompt
-        gen_params = OmniDiffusionSamplingParams(num_outputs_per_prompt=request.n)
-
-        # Parse per-request LoRA (compatible with chat's extra_body.lora shape).
-        lora_request, lora_scale = _parse_lora_request(request.lora)
-        _update_if_not_none(gen_params, "lora_request", lora_request)
-        _update_if_not_none(gen_params, "lora_scale", lora_scale)
-
-        # Parse and add size if provided
-        width, height = None, None
-        if request.size:
-            width, height = parse_size(request.size)
-            size_str = f"{width}x{height}"
-        else:
-            size_str = "model default"
-        _update_if_not_none(gen_params, "width", width)
-        _update_if_not_none(gen_params, "height", height)
-
-        # 3.3 Add optional parameters ONLY if provided
-        _update_if_not_none(gen_params, "num_inference_steps", request.num_inference_steps)
-        _update_if_not_none(gen_params, "guidance_scale", request.guidance_scale)
-        _update_if_not_none(gen_params, "true_cfg_scale", request.true_cfg_scale)
-        # If seed is not provided, generate a random one to ensure
-        # a proper generator is initialized in the backend.
-        # This fixes issues where using the default global generator
-        # might produce blurry images in some environments.
-        _update_if_not_none(
-            gen_params, "seed", request.seed if request.seed is not None else random.randint(0, 2**32 - 1)
-        )
-        _update_if_not_none(gen_params, "generator_device", request.generator_device)
-
-        request_id = f"img_gen_{uuid.uuid4().hex}"
-
-        logger.info(f"Generating {request.n} image(s) {size_str}")
-
-        # Generate images using AsyncOmni (multi-stage mode)
-        result = await _generate_with_async_omni(
-            engine_client=engine_client,
-            gen_params=gen_params,
-            stage_configs=stage_configs,
-            prompt=prompt,
-            request_id=request_id,
-        )
-
-        if result is None:
+async def generate_images(
+    request: ImageGenerationRequest, raw_request: Request
+) -> ImageGenerationResponse | ErrorResponse:
+    """Generate images from text prompts using the image serving handler."""
+    handler = OmniImage(raw_request)
+    if handler is None:
+        base_server = getattr(raw_request.app.state, "openai_serving_image", None)
+        if base_server is None:
             raise HTTPException(
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR.value,
-                detail="No output generated from multi-stage pipeline.",
+                status_code=HTTPStatus.NOT_FOUND.value,
+                detail="The model does not support Image Generation API",
             )
-
-        # Extract images from result
-        images = _extract_images_from_result(result)
-
-        logger.info(f"Successfully generated {len(images)} image(s)")
-
-        # Encode images to base64
-        image_data = [ImageData(b64_json=encode_image_base64(img), revised_prompt=None) for img in images]
-
-        return ImageGenerationResponse(
-            created=int(time.time()),
-            data=image_data,
-        )
-
+        return base_server.create_error_response(message="The model does not support Image Generation API")
+    try:
+        return await handler.generate_image(request, raw_request)
     except HTTPException:
         # Re-raise HTTPExceptions as-is
         raise
@@ -1274,10 +1127,37 @@ async def generate_images(request: ImageGenerationRequest, raw_request: Request)
         )
 
 
+async def _run_image_edits(
+    request: ImageEditRequest,
+    raw_request: Request,
+) -> ImageEditResponse | ErrorResponse:
+    """OpenAI-compatible image edit endpoint."""
+    handler = OmniImage(raw_request)
+    if handler is None:
+        base_server = getattr(raw_request.app.state, "openai_serving_image", None)
+        if base_server is None:
+            raise HTTPException(
+                status_code=HTTPStatus.NOT_FOUND.value,
+                detail="The model does not support Image Edit API",
+            )
+        return base_server.create_error_response(message="The model does not support Image Edit API")
+    try:
+        return await handler.edit_images(request, raw_request)
+    except HTTPException:
+        # Re-raise HTTPExceptions as-is
+        raise
+    except ValueError as e:
+        logger.error(f"Validation error: {e}")
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST.value, detail=str(e))
+    except Exception as e:
+        logger.exception(f"Image edit failed: {e}")
+        raise HTTPException(status_code=HTTPStatus.INTERNAL_SERVER_ERROR.value, detail=f"Image edit failed: {str(e)}")
+
+
 @router.post(
     "/v1/images/edits",
     responses={
-        HTTPStatus.OK.value: {"model": ImageGenerationResponse},
+        HTTPStatus.OK.value: {"model": ImageEditResponse},
         HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
         HTTPStatus.SERVICE_UNAVAILABLE.value: {"model": ErrorResponse},
         HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
@@ -1307,396 +1187,30 @@ async def edit_images(
     generator_device: str | None = Form(None),
     # vllm-omni extension for per-request LoRA.
     lora: str | None = Form(None),  # Json string
-) -> ImageGenerationResponse:
-    """
-    OpenAI-compatible image edit endpoint.
-    """
-    # 1. get engine and model
-    engine_client, model_name, stage_configs = _get_engine_and_model(raw_request)
-    if model is not None and model != model_name:
-        logger.warning(
-            f"Model mismatch: request specifies '{model}' but server is running '{model_name}'. Using server model."
-        )
-    # 2. get output format & compression
-    output_format = _choose_output_format(output_format, background)
-    if response_format != "b64_json":
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST.value,
-            detail="Only response_format 'b64_json' is supported now.",
-        )
-    try:
-        # 2. Build prompt & images params
-        prompt: OmniTextPrompt = {"prompt": prompt}
-        if negative_prompt is not None:
-            prompt["negative_prompt"] = negative_prompt
-        input_images_list = []
-        images = image or image_array
-        urls = url or url_array
-        if images:
-            input_images_list.extend(images)
-        if urls:
-            input_images_list.extend(urls)
-        if not input_images_list:
-            raise HTTPException(status_code=422, detail="Field 'image' or 'url' is required")
-        pil_images = await _load_input_images(input_images_list)
-        prompt["multi_modal_data"] = {}
-        prompt["multi_modal_data"]["image"] = pil_images
-
-        # 3 Build sample params
-        gen_params = OmniDiffusionSamplingParams()
-        # 3.0 Init with system default values
-        app_state_args = getattr(raw_request.app.state, "args", None)
-        default_sample_param = getattr(app_state_args, "default_sampling_params", None)
-        # Currently only have one diffusion stage.
-        diffusion_stage_ids = [i for i, cfg in enumerate(stage_configs) if get_stage_type(cfg) == "diffusion"]
-        if not diffusion_stage_ids:
-            raise HTTPException(
-                status_code=HTTPStatus.SERVICE_UNAVAILABLE.value,
-                detail="No diffusion stage found in multi-stage pipeline.",
-            )
-        diffusion_stage_id = diffusion_stage_ids[0]
-        apply_stage_default_sampling_params(
-            default_sample_param,
-            gen_params,
-            str(diffusion_stage_id),
-        )
-        _update_if_not_none(gen_params, "num_outputs_per_prompt", n)
-        # 3.1 Parse per-request LoRA (compatible with chat's extra_body.lora shape).
-        lora_dict = _get_lora_from_json_str(lora)
-        lora_request, lora_scale = _parse_lora_request(lora_dict)
-        _update_if_not_none(gen_params, "lora_request", lora_request)
-        _update_if_not_none(gen_params, "lora_scale", lora_scale)
-        # 3.2 Parse and add size if provided
-        max_generated_image_size = getattr(app_state_args, "max_generated_image_size", None)
-        width, height = None, None
-        if size.lower() == "auto":
-            width, height = pil_images[0].size  # Use first image size
-        else:
-            width, height = parse_size(size)
-        if max_generated_image_size is not None and (width * height > max_generated_image_size):
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST.value,
-                detail=f"Requested image size {width}x{height} exceeds the maximum allowed "
-                f"size of {max_generated_image_size} pixels.",
-            )
-
-        size_str = f"{width}x{height}"
-        _update_if_not_none(gen_params, "width", width)
-        _update_if_not_none(gen_params, "height", height)
-
-        # 3.3 Add optional parameters ONLY if provided
-        _update_if_not_none(gen_params, "num_inference_steps", num_inference_steps)
-        _update_if_not_none(gen_params, "guidance_scale", guidance_scale)
-        _update_if_not_none(gen_params, "true_cfg_scale", true_cfg_scale)
-        # If seed is not provided, generate a random one to ensure
-        # a proper generator is initialized in the backend.
-        # This fixes issues where using the default global generator
-        # might produce blurry images in some environments.
-        _update_if_not_none(gen_params, "seed", seed if seed is not None else random.randint(0, 2**32 - 1))
-        _update_if_not_none(gen_params, "generator_device", generator_device)
-
-        # 4. Generate images using AsyncOmni (multi-stage mode)
-        request_id = f"img_edit_{int(time.time())}"
-        logger.info(f"Generating {n} image(s) {size_str}")
-        result = await _generate_with_async_omni(
-            engine_client=engine_client,
-            gen_params=gen_params,
-            stage_configs=stage_configs,
-            prompt=prompt,
-            request_id=request_id,
-        )
-
-        # 5. Extract images from result
-        images = _extract_images_from_result(result)
-        logger.info(f"Successfully generated {len(images)} image(s)")
-
-        # Encode images to base64
-        image_data = [
-            ImageData(
-                b64_json=_encode_image_base64_with_compression(
-                    img, format=output_format, output_compression=output_compression
-                ),
-                revised_prompt=None,
-            )
-            for img in images
-        ]
-
-        return ImageGenerationResponse(
-            created=int(time.time()),
-            data=image_data,
-            output_format=output_format,
-            size=size_str,
-        )
-
-    except HTTPException:
-        # Re-raise HTTPExceptions as-is
-        raise
-    except ValueError as e:
-        logger.error(f"Validation error: {e}")
-        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST.value, detail=str(e))
-    except Exception as e:
-        logger.exception(f"Image edit failed: {e}")
-        raise HTTPException(status_code=HTTPStatus.INTERNAL_SERVER_ERROR.value, detail=f"Image edit failed: {str(e)}")
-
-
-def _get_engine_and_model(raw_request: Request):
-    # Get engine client (AsyncOmni) from app state
-    engine_client: EngineClient | AsyncOmni | None = getattr(raw_request.app.state, "engine_client", None)
-    if engine_client is None:
-        raise HTTPException(
-            status_code=HTTPStatus.SERVICE_UNAVAILABLE.value,
-            detail="Multi-stage engine not initialized. Start server with a multi-stage omni model.",
-        )
-
-    # Check if there's a diffusion stage.
-    # Prefer app state (compat layer populated at startup), then fall back to
-    # the engine client's stage configs for refactored AsyncOmni paths.
-    stage_configs = getattr(raw_request.app.state, "stage_configs", None)
-    if not stage_configs:
-        stage_configs = getattr(engine_client, "stage_configs", None)
-    if not stage_configs:
-        raise HTTPException(
-            status_code=HTTPStatus.SERVICE_UNAVAILABLE.value,
-            detail="Stage configs not found. Start server with a multi-stage omni model.",
-        )
-
-    normalized_stage_configs = list(stage_configs)
-    has_diffusion_stage = any(get_stage_type(stage_cfg) == "diffusion" for stage_cfg in normalized_stage_configs)
-
-    if not has_diffusion_stage:
-        raise HTTPException(
-            status_code=HTTPStatus.SERVICE_UNAVAILABLE.value,
-            detail="No diffusion stage found in multi-stage pipeline.",
-        )
-
-    # Get server's loaded model name
-    serving_models = getattr(raw_request.app.state, "openai_serving_models", None)
-    base_model_paths = getattr(serving_models, "base_model_paths", None) if serving_models else None
-    if base_model_paths:
-        model_name = base_model_paths[0].name
-    else:
-        model_name = "unknown"
-
-    return engine_client, model_name, normalized_stage_configs
-
-
-def _get_lora_from_json_str(lora_body):
-    if lora_body is None:
-        return None
-    try:
-        lora_dict = json.loads(lora_body)
-    except json.JSONDecodeError:
-        raise HTTPException(status_code=400, detail="Invalid LoRA JSON string")
-
-    if not isinstance(lora_dict, dict):
-        raise HTTPException(status_code=400, detail="LoRA must be a JSON object")
-
-    return lora_dict
-
-
-def _parse_lora_request(lora_body: dict[str, Any]):
-    try:
-        return parse_lora_request(lora_body)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST.value,
-            detail=str(e),
-        ) from e
-
-
-async def _generate_with_async_omni(
-    engine_client: AsyncOmni | Any,
-    gen_params: Any,
-    stage_configs: list[Any],
-    **kwargs,
-):
-    engine_client = cast(AsyncOmni, engine_client)
-    result = None
-    normalized_stage_configs = list(stage_configs)
-    if not normalized_stage_configs:
-        raise HTTPException(
-            status_code=HTTPStatus.SERVICE_UNAVAILABLE.value,
-            detail="Stage configs not found. Start server with a multi-stage omni model.",
-        )
-    default_params_list: list[OmniSamplingParams] | None = getattr(
-        engine_client,
-        "default_sampling_params_list",
-        None,
-    )
-    if not isinstance(default_params_list, list):
-        default_params_list = []
-    else:
-        default_params_list = list(default_params_list)
-
-    sampling_params_list: list[OmniSamplingParams] = []
-    for idx, stage_cfg in enumerate(normalized_stage_configs):
-        stage_type = get_stage_type(stage_cfg)
-        if stage_type == "diffusion":
-            sampling_params_list.append(gen_params)
-            continue
-
-        if idx < len(default_params_list):
-            default_stage_params = default_params_list[idx]
-        else:
-            default_stage_params = SamplingParams()
-
-        if hasattr(default_stage_params, "clone"):
-            try:
-                default_stage_params = default_stage_params.clone()
-            except Exception:
-                pass
-        sampling_params_list.append(default_stage_params)
-
-    async for output in engine_client.generate(
-        sampling_params_list=sampling_params_list,
-        **kwargs,
-    ):
-        result = output
-
-    if result is None:
-        raise HTTPException(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR.value,
-            detail="No output generated from multi-stage pipeline.",
-        )
-    return result
-
-
-def _update_if_not_none(object: Any, key: str, val: Any) -> None:
-    if val is not None:
-        setattr(object, key, val)
-
-
-def _extract_images_from_result(result: Any) -> list[Any]:
-    images = []
-    if hasattr(result, "images") and result.images:
-        images = result.images
-    elif hasattr(result, "request_output"):
-        request_output = result.request_output
-        if isinstance(request_output, dict) and request_output.get("images"):
-            images = request_output["images"]
-        elif hasattr(request_output, "images") and request_output.images:
-            images = request_output.images
-    return images
-
-
-async def _load_input_images(
-    inputs: list[str],
-) -> list[Image.Image]:
-    """
-    convert to PIL.Image.Image list
-    """
-    if isinstance(inputs, str):
-        inputs = [inputs]
-
-    images: list[Image.Image] = []
-
-    for inp in inputs:
-        # 1. URL + base64
-        if isinstance(inp, str) and inp.startswith("data:image"):
-            try:
-                _, b64_data = inp.split(",", 1)
-                image_bytes = base64.b64decode(b64_data)
-                img = Image.open(io.BytesIO(image_bytes))
-                images.append(img)
-            except Exception as e:
-                raise ValueError(f"Invalid base64 image: {e}")
-
-        # 2. URL
-        elif isinstance(inp, str) and inp.startswith("http"):
-            async with httpx.AsyncClient(timeout=60) as client:
-                try:
-                    resp = await client.get(inp)
-                    resp.raise_for_status()
-                    img = Image.open(io.BytesIO(resp.content))
-                    images.append(img)
-                except Exception as e:
-                    raise ValueError(f"Failed to download image from URL {inp}: {e}")
-
-        # 3. UploadFile
-        elif hasattr(inp, "file"):
-            try:
-                img_data = await inp.read()
-                img = Image.open(io.BytesIO(img_data))
-                images.append(img)
-            except Exception as e:
-                raise ValueError(f"Failed to open uploaded file: {e}")
-        else:
-            raise ValueError(f"Unsupported input: {inp}")
-
-    if not images:
-        raise ValueError("No valid input images found")
-
-    return images
-
-
-def _choose_output_format(output_format: str | None, background: str | None) -> str:
-    # Normalize and choose extension
-    fmt = (output_format or "").lower()
-    if fmt in {"jpg", "png", "webp", "jpeg"}:
-        return fmt
-    # If transparency requested, prefer png
-    if (background or "auto").lower() == "transparent":
-        return "png"
-    # Default
-    return "jpeg"
-
-
-def _encode_image_base64_with_compression(
-    image: Image.Image, format: str = "png", output_compression: int = 100
-) -> str:
-    """Encode PIL Image to base64 PNG string.
-
-    Args:
-        image: PIL Image object
-        format: Output image format (e.g., "PNG", "JPEG", "WEBP")
-        output_compression: Compression level (0-100%), 100 for best quality
-    Returns:
-        Base64-encoded image as string
-    """
-    buffer = io.BytesIO()
-    save_kwargs = {}
-    if format in ("jpg", "jpeg", "webp"):
-        save_kwargs["quality"] = output_compression
-    elif format == "png":
-        save_kwargs["compress_level"] = max(0, min(9, 9 - output_compression // 11))  # Map 0-100 to 9-0
-
-    image.save(buffer, format=format, **save_kwargs)
-    buffer.seek(0)
-    return base64.b64encode(buffer.read()).decode("utf-8")
-
-
-def apply_stage_default_sampling_params(
-    default_params_json: str | None,
-    sampling_params: Any,
-    stage_key: str,
-) -> None:
-    """
-    Update a stage's sampling parameters with vLLM-Omni defaults.
-
-    Args:
-        default_params_json: JSON string of stage-keyed default parameters
-        sampling_params: The sampling parameters object to update
-        stage_key: The stage ID/key in the pipeline
-    """
-    if default_params_json is not None:
-        default_params_dict = json.loads(default_params_json)
-        if stage_key in default_params_dict:
-            stage_defaults = default_params_dict[stage_key]
-            for param_name, param_value in stage_defaults.items():
-                if hasattr(sampling_params, param_name):
-                    setattr(sampling_params, param_name, param_value)
-
-
-def _resolve_video_runtime_context(raw_request: Request) -> tuple[str | None, list[Any] | None]:
-    app_model_name = None
-    serving_models = getattr(raw_request.app.state, "openai_serving_models", None)
-    if serving_models and getattr(serving_models, "base_model_paths", None):
-        base_paths = serving_models.base_model_paths
-        if base_paths:
-            app_model_name = base_paths[0].name
-
-    app_stage_configs = getattr(raw_request.app.state, "stage_configs", None)
-    return app_model_name, app_stage_configs
+) -> ImageEditResponse | ErrorResponse:
+    request_data: dict[str, Any] = {
+        "image": image or image_array,
+        "url": url or url_array,
+        "prompt": prompt,
+        "model": model,
+        "n": n,
+        "size": size,
+        "response_format": response_format,
+        "output_format": output_format,
+        "background": background,
+        "output_compression": output_compression,
+        "user": user,
+        "negative_prompt": negative_prompt,
+        "num_inference_steps": num_inference_steps,
+        "guidance_scale": guidance_scale,
+        "true_cfg_scale": true_cfg_scale,
+        "seed": seed,
+        "generator_device": generator_device,
+        "lora": _parse_form_json(lora),
+    }
+    request_data = {k: v for k, v in request_data.items() if v is not None}
+    request = ImageEditRequest(**request_data)
+    return await _run_image_edits(request, raw_request)
 
 
 def _parse_form_json(value: str | None) -> Any:
@@ -1713,7 +1227,7 @@ def _parse_form_json(value: str | None) -> Any:
 
 def video_response_from_request(model_name: str, req: VideoGenerationRequest) -> VideoResponse:
     resp = VideoResponse(
-        model=model_name,
+        model=req.model or model_name,
         status=VideoGenerationStatus.QUEUED,
         size=req.size,
         prompt=req.prompt,
@@ -1745,6 +1259,7 @@ def _cleanup_video(video_id: str, output_path: str | None):
 async def _run_video_generation_job(
     handler: OmniOpenAIServingVideo,
     request: VideoGenerationRequest,
+    raw_request: Request,
     video_id: str,
     reference_image: ReferenceImage | None = None,
 ) -> None:
@@ -1757,7 +1272,7 @@ async def _run_video_generation_job(
     started_at = time.perf_counter()
     output_path = None
     try:
-        response = await handler.generate_videos(request, video_id, reference_image=reference_image)
+        response = await handler.generate_videos(request, raw_request, reference_image=reference_image)
         if not response.data:
             raise RuntimeError("Video generation completed but returned no outputs.")
 
@@ -1778,6 +1293,10 @@ async def _run_video_generation_job(
                 "inference_time_s": time.perf_counter() - started_at,
             },
         )
+    except asyncio.CancelledError:
+        _cleanup_video(video_id, output_path)
+        await VIDEO_STORE.pop(video_id)
+        raise
     except Exception as exc:
         logger.exception("Video generation failed for id=%s", video_id)
 
@@ -1792,10 +1311,6 @@ async def _run_video_generation_job(
                 "inference_time_s": time.perf_counter() - started_at,
             },
         )
-    except asyncio.CancelledError:
-        _cleanup_video(video_id, output_path)
-        await VIDEO_STORE.pop(video_id)
-        raise
 
 
 @router.post(
@@ -1901,32 +1416,14 @@ async def create_video(
     request_data = {k: v for k, v in request_data.items() if v is not None}
     request = VideoGenerationRequest(**request_data)
 
-    handler = Omnivideo(raw_request)
+    handler = OmniVideo(raw_request)
     if handler is None:
         raise HTTPException(
             status_code=HTTPStatus.SERVICE_UNAVAILABLE.value,
             detail="Video generation handler not initialized.",
         )
     logger.info("Video generation handler: %s", type(handler).__name__)
-    try:
-        app_model_name, app_stage_configs = _resolve_video_runtime_context(raw_request)
-        effective_model_name = handler.model_name or app_model_name or request.model or "unknown"
-        if request.model is not None and effective_model_name is not None and request.model != effective_model_name:
-            logger.warning(
-                "Model mismatch: request specifies '%s' but server is running '%s'. Using server model.",
-                request.model,
-                effective_model_name,
-            )
-        handler.set_stage_configs_if_missing(app_stage_configs)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Video generation failed: %s", e)
-        raise HTTPException(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR.value,
-            detail=f"Video generation failed: {str(e)}",
-        )
-    ref = video_response_from_request(effective_model_name, request)
+    ref = video_response_from_request(handler.model_name, request)
 
     try:
         image_data = await decode_input_reference(request.image_reference, input_reference_bytes)
@@ -1935,7 +1432,7 @@ async def create_video(
 
     reference_image = ReferenceImage(data=image_data) if image_data is not None else image_data
     await VIDEO_STORE.upsert(ref.id, ref)
-    task = asyncio.create_task(_run_video_generation_job(handler, request, ref.id, reference_image))
+    task = asyncio.create_task(_run_video_generation_job(handler, request, raw_request, ref.id, reference_image))
     await VIDEO_TASKS.upsert(ref.id, task)
     return ref
 

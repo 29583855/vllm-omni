@@ -21,7 +21,7 @@ import asyncio
 import json
 from contextlib import aclosing
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import Request, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from vllm.logger import init_logger
 
@@ -69,7 +69,7 @@ class OmniStreamingSpeechHandler:
         self._idle_timeout = idle_timeout
         self._config_timeout = config_timeout
 
-    async def handle_session(self, websocket: WebSocket) -> None:
+    async def handle_session(self, websocket: WebSocket, raw_request: Request | None = None) -> None:
         """Main session loop for a single WebSocket connection."""
         await websocket.accept()
 
@@ -126,14 +126,14 @@ class OmniStreamingSpeechHandler:
                         continue
                     sentences = splitter.add_text(text)
                     for sentence in sentences:
-                        await self._generate_and_send(websocket, config, sentence, sentence_index)
+                        await self._generate_and_send(websocket, raw_request, config, sentence, sentence_index)
                         sentence_index += 1
 
                 elif msg_type == "input.done":
                     # Flush remaining buffer
                     remaining = splitter.flush()
                     if remaining:
-                        await self._generate_and_send(websocket, config, remaining, sentence_index)
+                        await self._generate_and_send(websocket, raw_request, config, remaining, sentence_index)
                         sentence_index += 1
 
                     # Send session.done
@@ -203,6 +203,7 @@ class OmniStreamingSpeechHandler:
     async def _generate_and_send(
         self,
         websocket: WebSocket,
+        raw_request: Request | None,
         config: StreamingSpeechSessionConfig,
         sentence_text: str,
         sentence_index: int,
@@ -239,16 +240,16 @@ class OmniStreamingSpeechHandler:
 
         total_bytes = 0
         generation_failed = False
-        request_id = None
+        request_id = f"speech_{self._speech_service._base_request_id(raw_request)}"
         try:
             if config.stream_audio:
-                request_id, generator, _ = await self._speech_service._prepare_speech_generation(request)
+                generator, _ = await self._speech_service._prepare_speech_generation(request, request_id)
                 async with aclosing(self._speech_service._generate_pcm_chunks(generator, request_id)) as stream:
                     async for chunk in stream:
                         total_bytes += len(chunk)
                         await websocket.send_bytes(chunk)
             else:
-                audio_bytes, _ = await self._speech_service._generate_audio_bytes(request)
+                audio_bytes, _ = await self._speech_service._generate_audio_bytes(request, request_id)
                 total_bytes = len(audio_bytes)
                 await websocket.send_bytes(audio_bytes)
         except WebSocketDisconnect:
