@@ -127,7 +127,6 @@ class DiffusionModelRunner:
                     load_device=load_device,
                     load_format=load_format,
                     custom_pipeline_name=custom_pipeline_name,
-                    device=self.device,
                 )
         time_after_load = time.perf_counter()
 
