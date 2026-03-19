@@ -60,6 +60,8 @@ The following table shows which models are currently supported by parallelism me
 |-------|------------------|:----------:|:--------------:|:---------------:|:----:| :----:|
 | **Wan2.2** | `Wan-AI/Wan2.2-T2V-A14B-Diffusers` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **LTX-2** | `Lightricks/LTX-2` | ✅ | ✅ | ✅ | ❌ | ❌ |
+| **AniSora V1 (5B)** | `Disty0/Index-anisora-5B-diffusers` | ✅ | ❌ | ✅ | ❌ | ❌ |
+| **AniSora V2 (14B)** | `aardsoul-music/Wan2.1-Anisora-14B` | ❌ | ❌ | ✅ | ❌ | ❌ |
 
 ### Tensor Parallelism
 

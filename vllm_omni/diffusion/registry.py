@@ -57,6 +57,18 @@ _DIFFUSION_MODELS = {
         "pipeline_wan2_2",
         "Wan22Pipeline",
     ),
+    # Index-AniSora V2/V3 (14B) - Wan2.1 architecture with hybrid loading
+    "AniSoraV2I2VPipeline": (
+        "anisora",
+        "pipeline_anisora_v2_i2v",
+        "AniSoraV2I2VPipeline",
+    ),
+    # Index-AniSora V1 (5B) - CogVideoX-based I2V
+    "AniSoraI2VCogVideoXPipeline": (
+        "anisora",
+        "pipeline_anisora_i2v_cogvideox",
+        "AniSoraI2VCogVideoXPipeline",
+    ),
     "LTX2Pipeline": (
         "ltx2",
         "pipeline_ltx2",
@@ -316,6 +328,8 @@ _DIFFUSION_POST_PROCESS_FUNCS = {
     "HeliosPipeline": "get_helios_post_process_func",
     "HeliosPyramidPipeline": "get_helios_post_process_func",
     "Flux2Pipeline": "get_flux2_post_process_func",
+    "AniSoraI2VCogVideoXPipeline": "get_anisora_i2v_post_process_func",
+    "AniSoraV2I2VPipeline": "get_anisora_v2_i2v_post_process_func",
 }
 
 _DIFFUSION_PRE_PROCESS_FUNCS = {
@@ -332,6 +346,8 @@ _DIFFUSION_PRE_PROCESS_FUNCS = {
     "OmniGen2Pipeline": "get_omnigen2_pre_process_func",
     "HeliosPipeline": "get_helios_pre_process_func",
     "HeliosPyramidPipeline": "get_helios_pre_process_func",
+    "AniSoraI2VCogVideoXPipeline": "get_anisora_i2v_pre_process_func",
+    "AniSoraV2I2VPipeline": "get_anisora_v2_i2v_pre_process_func",
 }
 
 

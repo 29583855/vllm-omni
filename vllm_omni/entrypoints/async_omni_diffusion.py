@@ -9,6 +9,7 @@ enabling concurrent request handling and streaming generation.
 """
 
 import asyncio
+import os
 import uuid
 import weakref
 from collections.abc import AsyncGenerator, Iterable
@@ -102,6 +103,14 @@ class AsyncOmniDiffusion:
             if config_dict is not None:
                 if od_config.model_class_name is None:
                     od_config.model_class_name = config_dict.get("_class_name", None)
+                # The 5B AniSora model declares CogVideoXImageToVideoPipeline in its
+                # model_index.json. Remap to our custom pipeline when "anisora"
+                # appears in the model basename so vanilla CogVideoX is unaffected.
+                if (
+                    od_config.model_class_name == "CogVideoXImageToVideoPipeline"
+                    and "anisora" in os.path.basename((od_config.model or "").rstrip("/")).lower()
+                ):
+                    od_config.model_class_name = "AniSoraI2VCogVideoXPipeline"
                 od_config.update_multimodal_support()
 
                 tf_config_dict = get_hf_file_to_dict("transformer/config.json", od_config.model)
@@ -116,7 +125,9 @@ class AsyncOmniDiffusion:
             od_config.tf_model_config = TransformerConfig.from_dict(cfg)
             model_type = cfg.get("model_type")
             architectures = cfg.get("architectures") or []
-            # Bagel/NextStep models don't have a model_index.json, so we set the pipeline class name manually
+            model_name = os.path.basename((od_config.model or "").rstrip("/")).lower()
+            # Bagel/NextStep/AniSora V2 models don't have a model_index.json,
+            # so we set the pipeline class name manually.
             if model_type == "bagel" or "BagelForConditionalGeneration" in architectures:
                 od_config.model_class_name = "BagelPipeline"
                 od_config.tf_model_config = TransformerConfig()
@@ -125,6 +136,10 @@ class AsyncOmniDiffusion:
                 if od_config.model_class_name is None:
                     od_config.model_class_name = "NextStep11Pipeline"
                 od_config.tf_model_config = TransformerConfig()
+                od_config.update_multimodal_support()
+            elif "anisora" in model_name and "5b" not in model_name and "cogvideox" not in model_name:
+                # AniSora V2 (14B, Wan2.1-based) repos don't ship model_index.json.
+                od_config.model_class_name = "AniSoraV2I2VPipeline"
                 od_config.update_multimodal_support()
             elif architectures and len(architectures) == 1:
                 od_config.model_class_name = architectures[0]
