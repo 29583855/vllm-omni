@@ -220,17 +220,13 @@ async def async_request_openai_videos(
     output = RequestFuncOutput()
     output.start_time = time.perf_counter()
 
-    # Build size string from width/height
-    width = input.width or 1024
-    height = input.height or 1024
-    size = f"{width}x{height}"
-
     data: aiohttp.FormData = aiohttp.FormData()
     data.add_field("prompt", input.prompt)
     data.add_field("model", input.model)
-    data.add_field("size", size)
 
     # Add optional parameters
+    if input.width and input.height:
+        data.add_field("size", f"{input.width}x{input.height}")
     if input.num_frames is not None:
         data.add_field("num_frames", str(input.num_frames))
     if input.fps is not None:
