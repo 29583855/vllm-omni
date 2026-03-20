@@ -26,10 +26,16 @@ class BackgroundResources:
 
     def __call__(self):
         """Clean up background resources."""
+        if hasattr(self, "wake_events") and self.wake_events:
+            for ev in self.wake_events:
+                ev.set()
         if self.scheduler is not None:
             try:
                 for _ in range(self.scheduler.num_workers):
-                    self.scheduler.mq.enqueue(SHUTDOWN_MESSAGE)
+                    try:
+                        self.scheduler.mq.enqueue(SHUTDOWN_MESSAGE, timeout=1.0)
+                    except Exception:
+                        logger.warning("Could not send shutdown via MQ, will force terminate.")
                 self.scheduler.close()
             except Exception as exc:
                 logger.warning("Failed to send shutdown signal: %s", exc)
@@ -51,13 +57,19 @@ class MultiprocDiffusionExecutor(DiffusionExecutor):
         self._processes: list[mp.Process] = []
         self._closed = False
 
+        try:
+            mp.set_start_method("spawn", force=True)
+        except RuntimeError:
+            pass
+        self.wake_events = [mp.Event() for _ in range(self.od_config.num_gpus)]
+
         # Initialize scheduler
         self.scheduler = Scheduler()
         self.scheduler.initialize(self.od_config)
         broadcast_handle = self.scheduler.get_broadcast_handle()
 
         # Launch workers
-        processes, result_handle = self._launch_workers(broadcast_handle)
+        processes, result_handle = self._launch_workers(broadcast_handle, self.wake_events)
 
         if result_handle is not None:
             self.scheduler.initialize_result_queue(result_handle)
@@ -69,7 +81,7 @@ class MultiprocDiffusionExecutor(DiffusionExecutor):
         self.resources = BackgroundResources(scheduler=self.scheduler, processes=self._processes)
         self._finalizer = weakref.finalize(self, self.resources)
 
-    def _launch_workers(self, broadcast_handle):
+    def _launch_workers(self, broadcast_handle, wake_events):
         od_config = self.od_config
         logger.info("Starting server...")
 
@@ -95,6 +107,7 @@ class MultiprocDiffusionExecutor(DiffusionExecutor):
                     od_config,
                     writer,
                     broadcast_handle,
+                    wake_events[i],
                     worker_extension_cls,
                     custom_pipeline_args,
                 ),
@@ -210,4 +223,27 @@ class MultiprocDiffusionExecutor(DiffusionExecutor):
 
     def shutdown(self) -> None:
         self._closed = True
+        if hasattr(self, "wake_events"):
+            for ev in self.wake_events:
+                try:
+                    pass
+                except Exception:
+                    pass
         self._finalizer()
+
+    def get_worker_count(self) -> int:
+        """Get the total number of Workers currently managed by the Executor."""
+        return self.od_config.num_gpus
+
+    def send_rpc_request(self, method: str, args: tuple = (), kwargs: dict | None = None) -> None:
+        """Core principle: Send instructions but do not preempt the result queue."""
+        if self._closed:
+            raise RuntimeError("Executor closed")
+        rpc_request = {
+            "type": "rpc",
+            "method": method,
+            "args": args,
+            "kwargs": kwargs or {},
+            "output_rank": None,
+        }
+        self.scheduler.mq.enqueue(rpc_request)
