@@ -6,7 +6,7 @@ import torch
 from vllm.compilation.cuda_graph import CUDAGraphWrapper as _OriginalCUDAGraphWrapper
 from vllm.config import CUDAGraphMode
 from vllm.distributed.parallel_state import get_pp_group
-from vllm.forward_context import set_forward_context
+from vllm.forward_context import BatchDescriptor, set_forward_context
 from vllm.logger import init_logger
 from vllm.model_executor.models.interfaces import supports_mrope
 from vllm.model_executor.models.interfaces_base import VllmModelForPooling
@@ -1292,20 +1292,45 @@ class OmniGPUModelRunner(GPUModelRunner):
             ec_connector_output,
         )
 
+    def _determine_talker_batch_execution_and_padding(
+        self,
+        decode_batch_size: int,
+        graph_wrapper_cls: type[object],
+    ) -> tuple[CUDAGraphMode, BatchDescriptor]:
+        """Determine local talker batch padding without DP synchronization.
+
+        Only ranks with real decode work execute the auxiliary talker MTP path.
+        Using the full `_determine_batch_execution_and_padding()` helper here
+        would trigger an extra DP coordination step on those ranks, which can
+        become mismatched with peer ranks that are concurrently running dummy
+        batches. That can leave DP workers waiting on unrelated collectives.
+
+        The talker path only needs local padding plus optional local cudagraph
+        dispatch for its own wrapper.
+        """
+        num_tokens_padded = self._pad_for_sequence_parallelism(decode_batch_size)
+
+        if not isinstance(getattr(self, "talker_mtp", None), graph_wrapper_cls):
+            return CUDAGraphMode.NONE, BatchDescriptor(num_tokens=num_tokens_padded)
+
+        num_active_loras = len(self.input_batch.lora_id_to_lora_request)
+        has_lora = num_active_loras > 0
+        return self.cudagraph_dispatcher.dispatch(
+            num_tokens=num_tokens_padded,
+            has_lora=has_lora,
+            uniform_decode=True,
+            num_active_loras=num_active_loras,
+            valid_modes={CUDAGraphMode.NONE, CUDAGraphMode.FULL},
+        )
+
     def _talker_mtp_forward(self, decode_req_ids: list[str], inputs_embeds: torch.Tensor) -> None:
         decode_batch_size = len(decode_req_ids)
         if decode_batch_size == 0:
             return
-        _cudagraph_mode, batch_desc, _, _, _ = self._determine_batch_execution_and_padding(
-            num_tokens=decode_batch_size,
-            num_reqs=decode_batch_size,
-            num_scheduled_tokens_np=np.ones(decode_batch_size, dtype=np.int32),
-            max_num_scheduled_tokens=1,
-            use_cascade_attn=False,
+        _cudagraph_mode, batch_desc = self._determine_talker_batch_execution_and_padding(
+            decode_batch_size,
+            CUDAGraphWrapper,
         )
-        # Force eager for unwrapped code predictors (AR loops / multinomial).
-        if not isinstance(self.talker_mtp, CUDAGraphWrapper):
-            _cudagraph_mode = CUDAGraphMode.NONE
         num_tokens_padded = batch_desc.num_tokens
         req_input_ids = self.talker_mtp_input_ids.gpu[:num_tokens_padded]
         req_embeds = self.talker_mtp_inputs_embeds.gpu[:num_tokens_padded]
