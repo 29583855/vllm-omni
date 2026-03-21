@@ -90,8 +90,14 @@ class OmniEngineArgs(EngineArgs):
     quantization_config: Any | None = None
     worker_type: str | None = None
     task_type: str | None = None
+    worker_cls: str = None
 
     def __post_init__(self) -> None:
+        if self.worker_cls is None or self.worker_cls == "vllm.v1.worker.gpu_worker.Worker":
+            if self.model_stage in ["thinker", "talker"]:
+                self.worker_cls = "vllm_omni.worker.gpu_ar_worker.GPUARWorker"
+            elif self.model_stage == "generation":
+                self.worker_cls = "vllm_omni.worker.gpu_generation_worker.GPUGenerationWorker"
         load_omni_general_plugins()
         super().__post_init__()
 
