@@ -140,7 +140,6 @@ class DiffusionWorker:
 
     def load_model(self, *args, **kwargs) -> None:
         """Load the diffusion model using DiffusionModelRunner."""
-        is_amd = hasattr(torch.version, "hip") and torch.version.hip is not None
         load_format = kwargs.get("load_format", self.od_config.diffusion_load_format)
         custom_pipeline_name = kwargs.get("custom_pipeline_name", None)
         with (
@@ -153,11 +152,9 @@ class DiffusionWorker:
                     load_format=load_format,
                     custom_pipeline_name=custom_pipeline_name,
                 )
-                if is_amd:
-                    torch.cuda.synchronize()
-                    import gc
-
-                    gc.collect()
+                current_omni_platform.synchronize()
+                import gc
+                gc.collect()
         process_memory = get_process_gpu_memory(self.local_rank)
         if process_memory is not None:
             logger.info(
@@ -287,7 +284,7 @@ class DiffusionWorker:
         return True
 
     def handle_sleep_task(self, task: OmniSleepTask) -> OmniACK:
-        from vllm.platforms import current_platform
+        from vllm_omni.platforms import current_omni_platform
 
         try:
             logger.info(f"[Worker {self.rank}] Handshake Received: Task {task.task_id}")
@@ -317,7 +314,7 @@ class DiffusionWorker:
                 freed_bytes=real_freed,
                 # return RL need metadata
                 metadata={
-                    "source": f"Platform_{current_platform.get_device_name()}",
+                    "source": f"Platform_{current_omni_platform.get_device_name()}",
                     "total_freed_gib": f"{real_freed / GiB_bytes:.2f}",
                     "rank_residual_gib": f"{usage_after / GiB_bytes:.2f}",
                 },
@@ -334,7 +331,7 @@ class DiffusionWorker:
             return OmniACK(task_id=task.task_id, status="ERROR", error_msg=str(e))
 
     def handle_wake_task(self, task: OmniWakeTask) -> OmniACK:
-        from vllm.platforms import current_platform
+        from vllm_omni.platforms import current_omni_platform
 
         try:
             logger.info(f"[Worker {self.rank}] Responding to Wake-up Task: {task.task_id}")
@@ -359,7 +356,7 @@ class DiffusionWorker:
                 rank=self.rank,
                 metadata={
                     "state": "WARM",
-                    "source": f"Platform_{current_platform.get_device_name()}",
+                    "source": f"Platform_{current_omni_platform.get_device_name()}",
                     "current_vram_gib": f"{current_used_gib:.2f}",
                 },
             )
@@ -374,21 +371,14 @@ class DiffusionWorker:
 
     def _maybe_get_memory_pool_context(self, tag: str) -> AbstractContextManager:
         """Get memory pool context for sleep mode support."""
-        is_amd = hasattr(torch.version, "hip") and torch.version.hip is not None
-        is_sleep_enabled = (
-            getattr(self.od_config, "enable_sleep_mode", False)
-            or os.environ.get("VLLM_OMNI_ENABLE_SLEEP_MODE", "0") == "1"
-        )
+        is_sleep_enabled = getattr(self.od_config, "enable_sleep_mode", False)
         if is_sleep_enabled:
-            if is_amd:
-                torch.cuda.synchronize()
-                import gc
-
-                gc.collect()
+            current_omni_platform.synchronize()
+            import gc
+            gc.collect()
+                
             from vllm.device_allocator.cumem import CuMemAllocator
-
             allocator = CuMemAllocator.get_instance()
-            # 确保日志打印
             logger.info(f"[Worker {self.rank}] Activating Diffusion CuMem pool for tag: {tag}")
             return allocator.use_memory_pool(tag=tag)
         return nullcontext()

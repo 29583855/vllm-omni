@@ -8,12 +8,11 @@ from vllm import SamplingParams
 
 from vllm_omni.entrypoints.async_omni import AsyncOmni
 from vllm_omni.inputs.data import OmniDiffusionSamplingParams
+from vllm_omni.platforms import current_omni_platform
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("OmniTest")
 pytestmark = [pytest.mark.core_model, pytest.mark.gpu]
-is_amd = hasattr(torch.version, "hip") and torch.version.hip is not None
-os.environ["VLLM_OMNI_ENABLE_SLEEP_MODE"] = "1"
 
 
 def clean_gpu_envs():
@@ -27,14 +26,12 @@ def clean_gpu_envs():
     ]
     for key in device_visibility_vars:
         os.environ.pop(key, None)
-    is_sleep_on = os.environ.get("VLLM_OMNI_ENABLE_SLEEP_MODE") == "1"
-    logger.info(f"OOM Prevention System (Sleep Mode): {'ENABLED' if is_sleep_on else 'DISABLED'}")
 
 
 def get_vram_info(device_id: int) -> dict:
     """Obtain a snapshot of the specified GPU's memory (GiB)."""
     try:
-        if is_amd:
+        if current_omni_platform.is_rocm():
             num_gpus = torch.cuda.device_count()
             safe_id = device_id if device_id < num_gpus else 0
             torch.cuda.synchronize(safe_id)
@@ -68,7 +65,7 @@ def get_ack_info(ack, key, default=None):
 
 @pytest.fixture(scope="function")
 async def llm_engine():
-    if is_amd:
+    if current_omni_platform.is_rocm():
         clean_gpu_envs()
     model_name = "ByteDance-Seed/BAGEL-7B-MoT"
     common_args = {
@@ -85,25 +82,25 @@ async def llm_engine():
             "stage_id": 0,
             "stage_type": "llm",
             "runtime": {"process": True, "devices": "0", "max_batch_size": 1},
-            "engine_args": {**common_args, "model_stage": "thinker", "gpu_memory_utilization": 0.2},
+            "engine_args": {**common_args, "model_stage": "thinker", "gpu_memory_utilization": 0.1},
         },
         {
             "stage_id": 1,
             "stage_type": "llm",
             "engine_input_source": [0],
             "runtime": {"process": True, "devices": "1", "max_batch_size": 1, "connector_type": "queue"},
-            "engine_args": {**common_args, "model_stage": "talker", "gpu_memory_utilization": 0.3},
+            "engine_args": {**common_args, "model_stage": "talker", "gpu_memory_utilization": 0.1},
         },
     ]
     connectors = [{"src_stage_id": 0, "dst_stage_id": 1, "connector_type": "queue"}]
-    engine = AsyncOmni(model_name, stages=stages, connectors=connectors, init_timeout=600)
+    engine = AsyncOmni(model=model_name, stages=stages, connectors=connectors, init_timeout=600)
     yield engine
     engine.shutdown()
 
 
 @pytest.fixture(scope="function")
 async def diffusion_engine():
-    if is_amd:
+    if current_omni_platform.is_rocm():
         clean_gpu_envs()
     model_name = "ByteDance-Seed/BAGEL-7B-MoT"
     stages = [
@@ -113,7 +110,7 @@ async def diffusion_engine():
             "runtime": {"process": True, "devices": "0,1", "max_batch_size": 1},
             "engine_args": {
                 "model_stage": "base",
-                "gpu_memory_utilization": 0.2,
+                "gpu_memory_utilization": 0.1,
                 "model_class_name": "BagelPipeline",
                 "enable_sleep_mode": True,
                 "enforce_eager": True,
@@ -126,7 +123,7 @@ async def diffusion_engine():
             "final_output_type": "image",
         }
     ]
-    engine = AsyncOmni(model_name, stages=stages, init_timeout=600)
+    engine = AsyncOmni(model=model_name, stages=stages, init_timeout=600)
     yield engine
     engine.shutdown()
 

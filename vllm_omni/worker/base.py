@@ -34,14 +34,11 @@ class OmniGPUWorkerBase(GPUWorker):
     """
 
     def load_model(self, *args, **kwargs):
-        is_amd = hasattr(torch.version, "hip") and torch.version.hip is not None
         with self._maybe_get_memory_pool_context("weights"):
             res = super().load_model(*args, **kwargs)
-            if is_amd:
-                torch.cuda.synchronize()
-                import gc
-
-                gc.collect()
+            current_omni_platform.synchronize()
+            import gc
+            gc.collect()
             return res
 
     @torch.inference_mode()
@@ -126,7 +123,6 @@ class OmniGPUWorkerBase(GPUWorker):
 
     # Provide memory pool context
     def _maybe_get_memory_pool_context(self, tag: str) -> AbstractContextManager:
-        is_amd = hasattr(torch.version, "hip") and torch.version.hip is not None
         v1_config_enabled = False
         if hasattr(self, "vllm_config"):
             cache_cfg = getattr(self.vllm_config, "cache_config", None)
@@ -136,17 +132,13 @@ class OmniGPUWorkerBase(GPUWorker):
             )
         is_sleep_enabled = (
             v1_config_enabled
-            or getattr(self.cache_config, "enable_sleep_mode", False)
-            or os.environ.get("VLLM_OMNI_ENABLE_SLEEP_MODE", "0") == "1"
+            or getattr(self.cache_config, "enable_sleep_mode", True)
         )
         if is_sleep_enabled:
-            if is_amd:
-                torch.cuda.synchronize()
-                import gc
-
-                gc.collect()
+            current_omni_platform.synchronize()
+            import gc
+            gc.collect()
             from vllm.device_allocator.cumem import CuMemAllocator
-
             allocator = CuMemAllocator.get_instance()
             logger.info(f"[LLM Worker {self.rank}] Sleep Mode ENABLED. Activating CuMem pool for tag: {tag}")
             return allocator.use_memory_pool(tag=tag)

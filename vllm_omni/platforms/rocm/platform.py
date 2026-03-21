@@ -113,9 +113,3 @@ class RocmOmniPlatform(OmniPlatform, RocmPlatform):
 
         os.environ.pop("HIP_VISIBLE_DEVICES", None)
         os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-
-    @classmethod
-    def get_current_memory_usage(cls, device: torch.types.Device | None = None) -> float:
-        torch.cuda.reset_peak_memory_stats(device)
-        free_mem, total_mem = torch.cuda.mem_get_info(device)
-        return total_mem - free_mem
