@@ -51,10 +51,10 @@ def parse_args() -> argparse.Namespace:
         "--cache-backend",
         type=str,
         default=None,
-        choices=["cache_dit"],
+        choices=["cache_dit", "tea_cache"],
         help=(
             "Cache backend to use for acceleration. "
-            "Options: 'cache_dit' (DBCache + SCM + TaylorSeer). "
+            "Options: 'cache_dit' (DBCache + SCM + TaylorSeer), 'tea_cache' (TeaCache). "
             "Default: None (no cache acceleration)."
         ),
     )
