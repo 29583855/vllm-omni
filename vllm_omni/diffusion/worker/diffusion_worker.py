@@ -154,6 +154,7 @@ class DiffusionWorker:
                 )
                 current_omni_platform.synchronize()
                 import gc
+
                 gc.collect()
         process_memory = get_process_gpu_memory(self.local_rank)
         if process_memory is not None:
@@ -375,9 +376,11 @@ class DiffusionWorker:
         if is_sleep_enabled:
             current_omni_platform.synchronize()
             import gc
+
             gc.collect()
-                
+
             from vllm.device_allocator.cumem import CuMemAllocator
+
             allocator = CuMemAllocator.get_instance()
             logger.info(f"[Worker {self.rank}] Activating Diffusion CuMem pool for tag: {tag}")
             return allocator.use_memory_pool(tag=tag)

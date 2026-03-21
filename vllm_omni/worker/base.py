@@ -38,6 +38,7 @@ class OmniGPUWorkerBase(GPUWorker):
             res = super().load_model(*args, **kwargs)
             current_omni_platform.synchronize()
             import gc
+
             gc.collect()
             return res
 
@@ -130,15 +131,14 @@ class OmniGPUWorkerBase(GPUWorker):
             v1_config_enabled = getattr(cache_cfg, "enable_sleep_mode", False) or getattr(
                 model_cfg, "enable_sleep_mode", False
             )
-        is_sleep_enabled = (
-            v1_config_enabled
-            or getattr(self.cache_config, "enable_sleep_mode", True)
-        )
+        is_sleep_enabled = v1_config_enabled or getattr(self.cache_config, "enable_sleep_mode", True)
         if is_sleep_enabled:
             current_omni_platform.synchronize()
             import gc
+
             gc.collect()
             from vllm.device_allocator.cumem import CuMemAllocator
+
             allocator = CuMemAllocator.get_instance()
             logger.info(f"[LLM Worker {self.rank}] Sleep Mode ENABLED. Activating CuMem pool for tag: {tag}")
             return allocator.use_memory_pool(tag=tag)

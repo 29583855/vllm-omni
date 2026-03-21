@@ -13,7 +13,6 @@ import uuid
 from collections.abc import AsyncGenerator, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
-import torch
 from vllm.engine.protocol import EngineClient
 from vllm.logger import init_logger
 from vllm.lora.request import LoRARequest
@@ -551,7 +550,9 @@ class AsyncOmni(EngineClient, OmniBase):
         logger.warning("[AsyncOmni] reset_prefix_cache not yet supported with Orchestrator process")
         return True
 
-    async def sleep(self, stage_ids: list[int] | None = None, level: int = 2, mode: PauseMode = "abort") -> list[OmniACK]:
+    async def sleep(
+        self, stage_ids: list[int] | None = None, level: int = 2, mode: PauseMode = "abort"
+    ) -> list[OmniACK]:
         self._final_output_handler()
         if stage_ids is None:
             stage_ids = list(range(len(self.engine.stage_clients)))
