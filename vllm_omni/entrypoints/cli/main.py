@@ -5,6 +5,8 @@ CLI entry point for vLLM-Omni that intercepts vLLM commands.
 import importlib.metadata
 import sys
 
+from vllm_omni.utils.version_check import check_vllm_compatibility
+
 
 def main():
     """Main CLI entry point that intercepts vLLM commands."""
@@ -20,6 +22,9 @@ def main():
 
         import vllm_omni.entrypoints.cli.benchmark.main
         import vllm_omni.entrypoints.cli.serve
+
+        # Check vLLM version compatibility before proceeding
+        check_vllm_compatibility(action="error")
 
         CMD_MODULES = [
             vllm_omni.entrypoints.cli.serve,
