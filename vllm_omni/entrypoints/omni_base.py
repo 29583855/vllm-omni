@@ -238,7 +238,6 @@ class OmniBase:
     ) -> OmniRequestOutput | None:
         req_id = result.get("request_id")
         engine_outputs = result.get("engine_outputs")
-        stage_durations = getattr(result["engine_outputs"], "stage_durations", {})
         finished = engine_outputs.finished
 
         submit_ts = result.get("stage_submit_ts")
@@ -247,11 +246,21 @@ class OmniBase:
             metrics.stage_first_ts[stage_id] = submit_ts if submit_ts is not None else now
         metrics.stage_last_ts[stage_id] = max(metrics.stage_last_ts[stage_id] or 0.0, now)
 
+        stage_meta = self.engine.get_stage_metadata(stage_id)
         _m = result.get("metrics")
         if finished and _m is not None:
-            metrics.on_stage_metrics(stage_id, req_id, _m)
+            metrics.accumulate_diffusion_metrics(
+                stage_meta["stage_type"],
+                req_id,
+                engine_outputs,
+            )
+            metrics.on_stage_metrics(
+                stage_id,
+                req_id,
+                _m,
+                stage_meta["final_output_type"],
+            )
 
-        stage_meta = self.engine.get_stage_metadata(stage_id)
         if not stage_meta["final_output"]:
             return None
 
@@ -272,7 +281,6 @@ class OmniBase:
             final_output_type=stage_meta["final_output_type"],
             request_output=engine_outputs,
             images=images,
-            stage_durations=stage_durations,
         )
 
     def shutdown(self) -> None:
