@@ -2008,6 +2008,12 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
 
     # ==================== Diffusion Mode Methods ====================
 
+    def is_prompt_required(self, request):
+        if request.extra_body["output"] == "layered":
+            return False
+        else:
+            return True
+
     async def _create_diffusion_chat_completion(
         self,
         request: ChatCompletionRequest,
@@ -2039,7 +2045,8 @@ class OmniOpenAIServingChat(OpenAIServingChat, AudioMixin):
             # Extract prompt and images from messages
             prompt, reference_images = self._extract_diffusion_prompt_and_images(messages)
 
-            if not prompt:
+            is_required = self.is_prompt_required(request)
+            if is_required and not prompt:
                 return self._create_error_response("No text prompt found in messages")
 
             # Extract generation parameters from extra_body (preferred)
