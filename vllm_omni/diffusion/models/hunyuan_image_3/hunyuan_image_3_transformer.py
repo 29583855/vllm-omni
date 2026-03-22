@@ -975,25 +975,38 @@ class ImageKVCacheManager:
             v_unpad = value[:, :-1].reshape(bs * kv_len, kv_head_num_per_rank, head_dim)
 
             cu_seqlens_q = torch.arange(
-                0, (bs + 1) * q_len, step=q_len,
-                dtype=torch.int32, device=query.device,
+                0,
+                (bs + 1) * q_len,
+                step=q_len,
+                dtype=torch.int32,
+                device=query.device,
             )
             cu_seqlens_k = torch.arange(
-                0, (bs + 1) * kv_len, step=kv_len,
-                dtype=torch.int32, device=query.device,
+                0,
+                (bs + 1) * kv_len,
+                step=kv_len,
+                dtype=torch.int32,
+                device=query.device,
             )
 
             attn_output = _flash_attn_varlen_func(
-                q_unpad.contiguous(), k_unpad.contiguous(), v_unpad.contiguous(),
-                cu_seqlens_q=cu_seqlens_q, cu_seqlens_k=cu_seqlens_k,
-                max_seqlen_q=q_len, max_seqlen_k=kv_len, causal=False,
+                q_unpad.contiguous(),
+                k_unpad.contiguous(),
+                v_unpad.contiguous(),
+                cu_seqlens_q=cu_seqlens_q,
+                cu_seqlens_k=cu_seqlens_k,
+                max_seqlen_q=q_len,
+                max_seqlen_k=kv_len,
+                causal=False,
             )
             attn_output = _unwrap_flash_output(attn_output)
 
         elif can_flash and attn_backend == "flash" and _flash_attn_func is not None:
             attn_output = _flash_attn_func(
-                query.contiguous(), key[:, :-1].contiguous(),
-                value[:, :-1].contiguous(), causal=False,
+                query.contiguous(),
+                key[:, :-1].contiguous(),
+                value[:, :-1].contiguous(),
+                causal=False,
             )
             attn_output = _unwrap_flash_output(attn_output)
             attn_output = attn_output.reshape(bs * q_len, head_num_per_rank, head_dim)
