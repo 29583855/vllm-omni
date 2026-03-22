@@ -1,18 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import json
 import types
 from typing import Any
 
 import numpy as np
 import torch
+from huggingface_hub import hf_hub_download
 from vllm.config import LoadConfig
+from vllm.logger import init_logger
 
 from vllm_omni.diffusion.cache.teacache.extractors import get_extractor
 from vllm_omni.diffusion.data import OmniDiffusionConfig
 from vllm_omni.diffusion.hooks import HookRegistry, ModelHook
 from vllm_omni.diffusion.model_loader.diffusers_loader import DiffusersPipelineLoader
 from vllm_omni.diffusion.models.bagel.pipeline_bagel import BagelPipeline
+from vllm_omni.diffusion.models.glm_image.pipeline_glm_image import GlmImagePipeline
+
+logger = init_logger(__name__)
 
 
 class DataCollectionHook(ModelHook):
@@ -32,14 +38,15 @@ class DataCollectionHook(ModelHook):
 
     def new_forward(self, module: torch.nn.Module, *args: Any, **kwargs: Any) -> Any:
         ctx = self.extractor_fn(module, *args, **kwargs)
-        modulated_input_cpu = ctx.modulated_input.detach().cpu().numpy()
+        # Cast to float32 before .numpy() as bfloat16 is not supported by numpy
+        modulated_input_cpu = ctx.modulated_input.detach().cpu().float().numpy()
 
         outputs = ctx.run_transformer_blocks()
         ctx.hidden_states = outputs[0]
         if len(outputs) > 1 and ctx.encoder_hidden_states is not None:
             ctx.encoder_hidden_states = outputs[1]
 
-        model_output_cpu = ctx.hidden_states.detach().cpu().numpy()
+        model_output_cpu = ctx.hidden_states.detach().cpu().float().numpy()
         self.current_trajectory.append((modulated_input_cpu, model_output_cpu))
 
         return ctx.postprocess(ctx.hidden_states)
@@ -82,6 +89,41 @@ class BagelAdapter:
         transformer._forward_flow = transformer.forward
 
 
+class GlmImageAdapter:
+    """Adapter for GLM-Image model."""
+
+    @staticmethod
+    def load_pipeline(model_path: str, device: str = "cuda", dtype: torch.dtype = torch.bfloat16):
+        od_config = OmniDiffusionConfig.from_kwargs(model=model_path, dtype=dtype)
+        od_config.model_class_name = "GlmImagePipeline"
+
+        tf_config_path = hf_hub_download(model_path, "transformer/config.json")
+        with open(tf_config_path) as f:
+            tf_cfg = json.load(f)
+        od_config.tf_model_config.params = tf_cfg
+
+        pipeline = GlmImagePipeline(od_config=od_config)
+        loader = DiffusersPipelineLoader(LoadConfig())
+        loader.load_weights(pipeline)
+
+        # Move only the modules present on this diffusion pipeline.
+        # This avoids using pipeline-wide .to(...) for coefficient estimation.
+        pipeline.transformer.to(device, dtype=dtype)
+        pipeline.vae.to(device, dtype=dtype)
+        pipeline.text_encoder.to(device, dtype=dtype)
+
+        return pipeline
+
+    @staticmethod
+    def get_transformer(pipeline: Any) -> tuple[Any, str]:
+        return pipeline.transformer, "GlmImageTransformer2DModel"
+
+    @staticmethod
+    def install_hook(transformer: Any, hook: Any) -> None:
+        registry = HookRegistry.get_or_create(transformer)
+        registry.register_hook(hook._HOOK_NAME, hook)
+
+
 class DefaultAdapter:
     """Default adapter for standard diffusers pipelines."""
 
@@ -101,6 +143,7 @@ class DefaultAdapter:
 
 _MODEL_ADAPTERS: dict[str, type] = {
     "Bagel": BagelAdapter,
+    "GlmImage": GlmImageAdapter,
 }
 
 _EPSILON = 1e-6
@@ -129,10 +172,16 @@ def estimate_teacache_coefficients(
     x = np.array(input_diffs, dtype=np.float64)
     y = np.array(output_diffs, dtype=np.float64)
 
-    print("Data statistics:")
-    print(f"  Count: {len(x)}")
-    print(f"  Input Diffs (x): min={x.min():.4e}, max={x.max():.4e}, mean={x.mean():.4e}")
-    print(f"  Output Diffs (y): min={y.min():.4e}, max={y.max():.4e}, mean={y.mean():.4e}")
+    logger.info(
+        "TeaCache data statistics: count=%d, x=[min=%.4e, max=%.4e, mean=%.4e], y=[min=%.4e, max=%.4e, mean=%.4e]",
+        len(x),
+        x.min(),
+        x.max(),
+        x.mean(),
+        y.min(),
+        y.max(),
+        y.mean(),
+    )
 
     return np.polyfit(x, y, poly_order).tolist()
 
@@ -147,7 +196,7 @@ class TeaCacheCoefficientEstimator:
         device: str = "cuda",
         dtype: torch.dtype = torch.bfloat16,
     ):
-        # Add validation here ⬇️
+        # Add validation here
         if model_type not in _MODEL_ADAPTERS:
             available_types = list(_MODEL_ADAPTERS.keys())
             raise ValueError(
@@ -165,12 +214,15 @@ class TeaCacheCoefficientEstimator:
 
     def collect_from_prompt(self, prompt: str, **generate_kwargs):
         self.hook.start_collection()
-        from vllm_omni.diffusion.request import OmniDiffusionRequest
+        from vllm_omni.diffusion.request import OmniDiffusionRequest, OmniDiffusionSamplingParams
 
-        req = OmniDiffusionRequest(
-            prompt=prompt,
+        sampling_params = OmniDiffusionSamplingParams(
             num_inference_steps=generate_kwargs.get("num_inference_steps", 20),
             seed=generate_kwargs.get("seed", 42),
+        )
+        req = OmniDiffusionRequest(
+            prompts=[prompt],
+            sampling_params=sampling_params,
         )
         self.pipeline.forward(req)
         trajectory = self.hook.stop_collection()
