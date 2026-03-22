@@ -4,6 +4,7 @@
 import inspect
 import logging
 import math
+import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -65,14 +66,23 @@ from vllm_omni.diffusion.models.hunyuan_image_3.hunyuan_fused_moe import Hunyuan
 
 try:
     from vllm_omni.diffusion.attention.backends.utils.fa import (
-        HAS_FLASH_ATTN as _HAS_FLASH_ATTN,
-    )
-    from vllm_omni.diffusion.attention.backends.utils.fa import (
         flash_attn_func as _flash_attn_func,
     )
 except ImportError:
-    _HAS_FLASH_ATTN = False
     _flash_attn_func = None
+
+try:
+    from vllm_omni.diffusion.attention.backends.utils.fa import (
+        flash_attn_varlen_func as _flash_attn_varlen_func,
+    )
+except ImportError:
+    _flash_attn_varlen_func = None
+
+
+def _unwrap_flash_output(out: torch.Tensor | tuple[torch.Tensor, ...]) -> torch.Tensor:
+    """FA3 may return (out, lse), FA2 returns out."""
+    return out[0] if isinstance(out, tuple) else out
+
 
 logger = logging.getLogger(__name__)
 
@@ -954,22 +964,41 @@ class ImageKVCacheManager:
         else:
             key, value = self._update_image_kv_caches(key, value, seq_len)
 
-        use_flash = not first_step and _HAS_FLASH_ATTN and query.dtype in (torch.float16, torch.bfloat16)
+        # HUNYUAN_ATTN_BACKEND: "varlen" (default) | "flash" | "sdpa"
+        attn_backend = os.environ.get("HUNYUAN_ATTN_BACKEND", "varlen")
+        can_flash = not first_step and query.dtype in (torch.float16, torch.bfloat16)
 
-        if use_flash:
-            # Denoising steps 2-50: use FlashAttention without mask.
-            # Q = image tokens only, KV = [text_cached | image_new | last_cached].
-            # In the generalized causal mask, image tokens cannot attend to the
-            # last cached token (it comes after them), so we exclude it from KV.
-            # flash_attn_func handles GQA natively (no repeat_kv needed).
-            attn_output = _flash_attn_func(
-                query.contiguous(),
-                key[:, :-1].contiguous(),
-                value[:, :-1].contiguous(),
-                causal=False,
+        if can_flash and attn_backend == "varlen" and _flash_attn_varlen_func is not None:
+            kv_len = seq_len - 1
+            q_unpad = query.reshape(bs * q_len, head_num_per_rank, head_dim)
+            k_unpad = key[:, :-1].reshape(bs * kv_len, kv_head_num_per_rank, head_dim)
+            v_unpad = value[:, :-1].reshape(bs * kv_len, kv_head_num_per_rank, head_dim)
+
+            cu_seqlens_q = torch.arange(
+                0, (bs + 1) * q_len, step=q_len,
+                dtype=torch.int32, device=query.device,
             )
+            cu_seqlens_k = torch.arange(
+                0, (bs + 1) * kv_len, step=kv_len,
+                dtype=torch.int32, device=query.device,
+            )
+
+            attn_output = _flash_attn_varlen_func(
+                q_unpad.contiguous(), k_unpad.contiguous(), v_unpad.contiguous(),
+                cu_seqlens_q=cu_seqlens_q, cu_seqlens_k=cu_seqlens_k,
+                max_seqlen_q=q_len, max_seqlen_k=kv_len, causal=False,
+            )
+            attn_output = _unwrap_flash_output(attn_output)
+
+        elif can_flash and attn_backend == "flash" and _flash_attn_func is not None:
+            attn_output = _flash_attn_func(
+                query.contiguous(), key[:, :-1].contiguous(),
+                value[:, :-1].contiguous(), causal=False,
+            )
+            attn_output = _unwrap_flash_output(attn_output)
+            attn_output = attn_output.reshape(bs * q_len, head_num_per_rank, head_dim)
+
         else:
-            # Step 1 or fallback: SDPA with 4D generalized causal mask.
             query = query.transpose(1, 2).contiguous()
             key = key.transpose(1, 2).contiguous()
             value = value.transpose(1, 2).contiguous()
@@ -980,7 +1009,8 @@ class ImageKVCacheManager:
             attention_mask = attention_mask.contiguous()
             attn_output = F.scaled_dot_product_attention(query, key, value, attn_mask=attention_mask, dropout_p=0.0)
             attn_output = attn_output.transpose(1, 2).contiguous()
-        attn_output = attn_output.reshape(bs * q_len, head_num_per_rank, head_dim)
+            attn_output = attn_output.reshape(bs * q_len, head_num_per_rank, head_dim)
+
         return attn_output
 
 
