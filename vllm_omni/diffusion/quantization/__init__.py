@@ -29,6 +29,7 @@ from vllm.logger import init_logger
 from .base import DiffusionQuantizationConfig
 from .fp8 import DiffusionFp8Config
 from .gguf import DiffusionGgufConfig
+from .inc import DiffusionINCConfig
 from .int8 import DiffusionInt8Config
 
 if TYPE_CHECKING:
@@ -44,6 +45,7 @@ _QUANT_CONFIG_REGISTRY: dict[str, type[DiffusionQuantizationConfig]] = {
     "fp8": DiffusionFp8Config,
     "int8": DiffusionInt8Config,
     "gguf": DiffusionGgufConfig,
+    "auto-round": DiffusionINCConfig,  # auto-round is under the INC config
 }
 
 SUPPORTED_QUANTIZATION_METHODS = list(_QUANT_CONFIG_REGISTRY.keys())
@@ -114,6 +116,7 @@ __all__ = [
     "DiffusionFp8Config",
     "DiffusionInt8Config",
     "DiffusionGgufConfig",
+    "DiffusionINCConfig",
     "get_diffusion_quant_config",
     "get_vllm_quant_config_for_layers",
     "SUPPORTED_QUANTIZATION_METHODS",
