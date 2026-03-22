@@ -618,8 +618,17 @@ class Qwen3OmniMoeForConditionalGeneration(
                 input_ids, input_embeds, update_dict, **info_dict
             )
             update_dict["mtp_inputs"] = last_talker_hidden, text_step
+            if "run_talker_mtp" not in update_dict:
+                update_dict["run_talker_mtp"] = True
+            if not update_dict["run_talker_mtp"]:
+                update_dict["code_predictor_codes"] = torch.zeros(
+                    (1, self.talker.num_code_groups),
+                    device=self._module_device(self.talker),
+                    dtype=torch.long,
+                )
 
-        update_dict["num_processed_tokens"] = info_dict.get("num_processed_tokens", 0) + span_len
+        processed_delta = update_dict.pop("num_processed_tokens_delta", span_len)
+        update_dict["num_processed_tokens"] = info_dict.get("num_processed_tokens", 0) + processed_delta
         return input_ids, input_embeds, update_dict
 
     def talker_mtp(
@@ -906,20 +915,72 @@ class Qwen3OmniMoeForConditionalGeneration(
         thinker_decode_embed = info_dict.get("thinker_decode_embeddings", None)
         start_index = info_dict.get("num_processed_tokens", 0)
         thinker_output_token_ids = info_dict.get("thinker_output_token_ids", [])
-        if start_index >= len(thinker_output_token_ids) - 1:
+        thinker_finished = info_dict.get("finished", False)
+        if isinstance(thinker_finished, torch.Tensor):
+            thinker_finished = bool(thinker_finished.item())
+        if not isinstance(thinker_output_token_ids, (list, tuple)):
+            thinker_output_token_ids = list(thinker_output_token_ids) if thinker_output_token_ids is not None else []
+        thinker_eos_token_id = getattr(self.config, "im_end_token_id", None)
+        has_terminal_token = (
+            thinker_finished
+            and thinker_eos_token_id is not None
+            and len(thinker_output_token_ids) > 0
+            and thinker_output_token_ids[-1] == thinker_eos_token_id
+        )
+        # The first assistant text token is already consumed during talker prefill.
+        expected_condition_len = max(0, len(thinker_output_token_ids) - 1 - int(has_terminal_token))
+
+        if cached_thinker_decode_embeds is not None:
+            cached_thinker_decode_embeds = cached_thinker_decode_embeds.to(device=device, dtype=torch.bfloat16)
+        if thinker_decode_embed is not None:
+            thinker_decode_embed = thinker_decode_embed.to(device=device, dtype=torch.bfloat16)
+            if thinker_decode_embed.ndim == 1:
+                thinker_decode_embed = thinker_decode_embed.view(1, -1)
+            elif thinker_decode_embed.ndim > 2:
+                thinker_decode_embed = thinker_decode_embed.reshape(-1, thinker_decode_embed.shape[-1])
+        if thinker_decode_embed is not None and thinker_decode_embed.numel() > 0:
+            cur_len = thinker_decode_embed.shape[0]
+            if expected_condition_len <= 0:
+                cached_thinker_decode_embeds = None
+            elif cur_len >= expected_condition_len:
+                cached_thinker_decode_embeds = thinker_decode_embed[-expected_condition_len:]
+            elif cached_thinker_decode_embeds is None or cached_thinker_decode_embeds.numel() == 0:
+                cached_thinker_decode_embeds = thinker_decode_embed[-min(cur_len, expected_condition_len) :]
+            else:
+                cached_len = cached_thinker_decode_embeds.shape[0]
+                missing = max(0, expected_condition_len - cached_len)
+                if missing > 0:
+                    tail = thinker_decode_embed[-min(cur_len, missing) :]
+                    cached_thinker_decode_embeds = torch.cat([cached_thinker_decode_embeds, tail], dim=0)
+                elif cur_len > cached_len:
+                    cached_thinker_decode_embeds = thinker_decode_embed[-expected_condition_len:]
+
+            if cached_thinker_decode_embeds is not None:
+                update_dict["cached_thinker_decode_embeddings"] = cached_thinker_decode_embeds
+
+        cached_condition_len = 0 if cached_thinker_decode_embeds is None else cached_thinker_decode_embeds.shape[0]
+        available_condition_len = min(cached_condition_len, expected_condition_len)
+        if start_index < available_condition_len:
+            update_dict["run_talker_mtp"] = True
+            update_dict["num_processed_tokens_delta"] = 1
+            thinker_embed = cached_thinker_decode_embeds[start_index]
+        elif (
+            thinker_finished
+            and start_index >= expected_condition_len
+            and cached_condition_len >= expected_condition_len
+        ):
+            update_dict["run_talker_mtp"] = True
+            update_dict["thinker_decode_embeddings"] = None
+            update_dict["num_processed_tokens_delta"] = 0
             if info_dict.get("finished_flag"):
                 return self.tts_pad_embed.to(device)
             update_dict["finished_flag"] = True
             return self.tts_eos_embed.to(device)
-        if cached_thinker_decode_embeds is not None and start_index < cached_thinker_decode_embeds.shape[0]:
-            cached_thinker_decode_embeds = cached_thinker_decode_embeds.to(device)
-            thinker_embed = cached_thinker_decode_embeds[start_index]
-            if thinker_decode_embed is not None:
-                thinker_decode_embed = thinker_decode_embed.to(device)
-                cached_thinker_decode_embeds = torch.cat([cached_thinker_decode_embeds, thinker_decode_embed], dim=0)
-                update_dict["cached_thinker_decode_embeddings"] = cached_thinker_decode_embeds
         else:
-            thinker_embed = thinker_decode_embed.to(device)
+            update_dict["run_talker_mtp"] = False
+            update_dict["thinker_decode_embeddings"] = None
+            update_dict["num_processed_tokens_delta"] = 0
+            return self.tts_pad_embed.to(device)
         update_dict["thinker_decode_embeddings"] = None
         return self.talker.text_projection(thinker_embed).to(device)
 
